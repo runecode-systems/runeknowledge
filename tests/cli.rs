@@ -7,12 +7,12 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
-fn rk() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rk"))
+fn rkn() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rkn"))
 }
 
 fn read(root: &Path, name: &str, cwd: &Path) -> Output {
-    rk().args(["read"])
+    rkn().args(["read"])
         .arg(root)
         .arg(name)
         .current_dir(cwd)
@@ -21,7 +21,7 @@ fn read(root: &Path, name: &str, cwd: &Path) -> Output {
 }
 
 fn splice_child(root: &Path, cwd: &Path, fields: [&str; 3]) -> Child {
-    rk().arg("splice")
+    rkn().arg("splice")
         .arg(root)
         .arg("note.md")
         .args(fields)

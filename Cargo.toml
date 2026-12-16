@@ -5,5 +5,5 @@ edition = "2024"
 rust-version = "1.97.1"
 
 [[bin]]
-name = "rk"
+name = "rkn"
 path = "src/main.rs"

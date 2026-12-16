@@ -8,7 +8,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("rk: {error}");
+            eprintln!("rkn: {error}");
             ExitCode::from(match error {
                 Error::Invalid(_) => 2,
                 Error::Busy => 3,
@@ -48,7 +48,7 @@ fn run() -> Result<(), Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rk read ROOT NAME.md | rk splice ROOT NAME.md START END BASE_LEN",
+                "usage: rkn read ROOT NAME.md | rkn splice ROOT NAME.md START END BASE_LEN",
             ));
         }
     }
