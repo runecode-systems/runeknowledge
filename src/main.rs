@@ -1,0 +1,64 @@
+use runeknowledge::{Error, read, splice};
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rk: {error}");
+            ExitCode::from(match error {
+                Error::Invalid(_) => 2,
+                Error::Busy => 3,
+                Error::Stale => 4,
+                Error::Io(_) => 5,
+                Error::Unknown(_) => 6,
+                Error::CommittedDurabilityUnconfirmed(_) => 7,
+            })
+        }
+    }
+}
+
+fn run() -> Result<(), Error> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [command, root, name] if command == "read" => {
+            let bytes = read(Path::new(root), name)?;
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(&bytes)?;
+            stdout.flush()?;
+        }
+        [command, root, name, start, end, base_len] if command == "splice" => {
+            let range = number(start)?..number(end)?;
+            let base_len = number(base_len)?;
+            let mut stdin = io::stdin().lock();
+            let mut base = Vec::new();
+            stdin
+                .by_ref()
+                .take(base_len as u64)
+                .read_to_end(&mut base)?;
+            if base.len() != base_len {
+                return Err(Error::Invalid("stdin ended before BASE_LEN bytes"));
+            }
+            let mut replacement = Vec::new();
+            stdin.read_to_end(&mut replacement)?;
+            splice(Path::new(root), name, range, &base, &replacement)?;
+        }
+        _ => {
+            return Err(Error::Invalid(
+                "usage: rk read ROOT NAME.md | rk splice ROOT NAME.md START END BASE_LEN",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn number(arg: &OsStr) -> Result<usize, Error> {
+    arg.to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or(Error::Invalid(
+            "expected nonnegative byte offsets and length",
+        ))
+}

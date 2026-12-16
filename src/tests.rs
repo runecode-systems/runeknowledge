@@ -1,0 +1,235 @@
+use super::*;
+use crate::fixture::Fixture;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const OLD: &[u8] = b"old";
+const NEW: &[u8] = b"new";
+
+fn fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("note.md"), OLD).unwrap();
+    fixture
+}
+
+fn name() -> &'static OsStr {
+    OsStr::new("note.md")
+}
+
+#[test]
+fn preserves_mode_and_skips_identical_edits() {
+    let fixture = fixture();
+    let path = fixture.root.join(name());
+    fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+    let original = fs::metadata(&path).unwrap();
+    assert_eq!(
+        splice(&fixture.root, name(), 0..3, OLD, OLD).unwrap(),
+        Save::Unchanged
+    );
+    assert!(same_identity(&original, &fs::metadata(&path).unwrap()));
+
+    assert_eq!(
+        splice(&fixture.root, name(), 0..3, OLD, NEW).unwrap(),
+        Save::Committed
+    );
+    let current = fs::metadata(&path).unwrap();
+    assert!(!same_identity(&original, &current));
+    assert_eq!(current.mode() & 0o777, 0o640);
+    assert_eq!(read(&fixture.root, name()).unwrap(), NEW);
+}
+
+#[test]
+fn skips_occupied_temp_name_and_keeps_its_contents() {
+    let fixture = fixture();
+    let occupied = fixture
+        .root
+        .join(format!(".rk-{}-0.tmp", std::process::id()));
+    fs::write(&occupied, b"orphan").unwrap();
+    assert_eq!(
+        splice(&fixture.root, name(), 0..3, OLD, NEW).unwrap(),
+        Save::Committed
+    );
+    assert_eq!(fs::read(occupied).unwrap(), b"orphan");
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 2);
+}
+
+#[test]
+fn precommit_errors_keep_original_and_remove_owned_temp() {
+    for step in [SaveStep::Write, SaveStep::TempSync, SaveStep::Rename] {
+        let fixture = fixture();
+        let error = splice_with(&fixture.root, name(), 1..3, OLD, NEW, |next| {
+            if next == step {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Io(error) if error.kind() == io::ErrorKind::PermissionDenied),
+            "{step:?}"
+        );
+        assert_eq!(read(&fixture.root, name()).unwrap(), OLD, "{step:?}");
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1, "{step:?}");
+    }
+}
+
+#[test]
+fn recheck_rejects_changed_bytes_or_replaced_inode() {
+    for replace_inode in [false, true] {
+        let fixture = fixture();
+        let note = fixture.root.join(name());
+        let result = splice_with(&fixture.root, name(), 0..3, OLD, NEW, |step| {
+            if step == SaveStep::TempSync {
+                if replace_inode {
+                    let incoming = fixture.scratch().join("incoming");
+                    fs::write(&incoming, OLD)?;
+                    fs::rename(incoming, &note)?;
+                } else {
+                    fs::write(&note, b"outside edit")?;
+                }
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Stale)));
+        let expected: &[u8] = if replace_inode { OLD } else { b"outside edit" };
+        assert_eq!(read(&fixture.root, name()).unwrap(), expected);
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn ambiguous_rename_requires_reread() {
+    for renamed in [false, true] {
+        let fixture = fixture();
+        let result = splice_with(&fixture.root, name(), 0..3, OLD, NEW, |step| {
+            if step == SaveStep::Rename {
+                if renamed {
+                    let staged = fixture
+                        .root
+                        .join(format!(".rk-{}-0.tmp", std::process::id()));
+                    fs::rename(staged, fixture.root.join(name()))?;
+                }
+                return Err(io::Error::other("simulated ambiguous rename"));
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Unknown(_))));
+        assert_eq!(
+            read(&fixture.root, name()).unwrap(),
+            if renamed { NEW } else { OLD }
+        );
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn parent_sync_error_reports_committed_and_releases_lock() {
+    let fixture = fixture();
+    let result = splice_with(&fixture.root, name(), 0..3, OLD, NEW, |step| {
+        if step == SaveStep::ParentSync {
+            return Err(io::Error::other("simulated parent sync failure"));
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(Error::CommittedDurabilityUnconfirmed(_))
+    ));
+    assert_eq!(read(&fixture.root, name()).unwrap(), NEW);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+    assert_eq!(
+        splice(&fixture.root, name(), 0..3, NEW, OLD).unwrap(),
+        Save::Committed
+    );
+}
+
+// Launch only this test in a separate process so a real kill releases its lock.
+#[test]
+#[ignore = "invoked by the process-kill tests"]
+fn child_pauses_at_save_barrier() {
+    let Some(scratch) = std::env::var_os("RK_TEST_BARRIER_DIRECTORY").map(PathBuf::from) else {
+        return;
+    };
+    let after = std::env::var_os("RK_TEST_AFTER_RENAME").is_some();
+    let barrier = if after {
+        SaveStep::ParentSync
+    } else {
+        SaveStep::Rename
+    };
+    splice_with(&scratch.join("notebook"), name(), 0..3, OLD, NEW, |step| {
+        if step == barrier {
+            File::create(scratch.join("ready"))?;
+            loop {
+                std::thread::park();
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+struct Worker(Child);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn kill_at_barrier(after: bool) {
+    let fixture = fixture();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--ignored",
+            "--exact",
+            "tests::child_pauses_at_save_barrier",
+        ])
+        .env("RK_TEST_BARRIER_DIRECTORY", fixture.scratch())
+        .env_remove("RK_TEST_AFTER_RENAME");
+    if after {
+        command.env("RK_TEST_AFTER_RENAME", "1");
+    }
+    let mut child = Worker(command.spawn().unwrap());
+    let ready = fixture.scratch().join("ready");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "child exited before the barrier"
+        );
+        assert!(Instant::now() < deadline, "child did not reach the barrier");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(
+        splice(&fixture.root, name(), 0..3, OLD, NEW),
+        Err(Error::Busy)
+    ));
+    child.0.kill().unwrap();
+    assert_eq!(child.0.wait().unwrap().signal(), Some(9));
+
+    let expected = if after { NEW } else { OLD };
+    let entries = if after { 1 } else { 2 };
+    assert_eq!(read(&fixture.root, name()).unwrap(), expected);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), entries);
+    assert_eq!(
+        splice(&fixture.root, name(), 0..3, expected, b"recovered").unwrap(),
+        Save::Committed
+    );
+    assert_eq!(read(&fixture.root, name()).unwrap(), b"recovered");
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), entries);
+}
+
+#[test]
+fn kill_before_rename_recovers_old_bytes() {
+    kill_at_barrier(false);
+}
+
+#[test]
+fn kill_after_rename_recovers_new_bytes() {
+    kill_at_barrier(true);
+}
