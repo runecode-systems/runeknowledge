@@ -1,14 +1,16 @@
-use runeknowledge::{Error, read, splice};
+use runeknowledge::{Error, list, read, splice};
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
-            eprintln!("rkn: {error}");
+            let _ = writeln!(io::stderr().lock(), "rkn: {error}");
             ExitCode::from(match error {
                 Error::Invalid(_) => 2,
                 Error::Busy => 3,
@@ -21,9 +23,33 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), Error> {
+fn run() -> Result<ExitCode, Error> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [command, root] if command == "list" => {
+            let listing = list(Path::new(root))?;
+            // Standard streams can suppress bad-descriptor errors. Use the
+            // underlying descriptors so a failed write yields exit code 5.
+            let mut stdout =
+                io::BufWriter::new(File::from(io::stdout().as_fd().try_clone_to_owned()?));
+            for path in listing.paths {
+                writeln!(stdout, "{path}")?;
+            }
+            stdout.flush()?;
+
+            if !listing.diagnostics.is_empty() {
+                let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+                for diagnostic in listing.diagnostics {
+                    let path = if diagnostic.path.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        &diagnostic.path
+                    };
+                    writeln!(stderr, "rkn: {path:?}: {}", diagnostic.error)?;
+                }
+                return Ok(ExitCode::from(1));
+            }
+        }
         [command, root, name] if command == "read" => {
             let bytes = read(Path::new(root), name)?;
             let mut stdout = io::stdout().lock();
@@ -48,11 +74,11 @@ fn run() -> Result<(), Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn read ROOT NAME.md | rkn splice ROOT NAME.md START END BASE_LEN",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn splice ROOT NAME.md START END BASE_LEN",
             ));
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn number(arg: &OsStr) -> Result<usize, Error> {
