@@ -477,7 +477,7 @@ fn unreadable_notes_and_subdirectories_leave_valid_siblings_listed() {
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("hidden.md"), b"private content").unwrap();
     for path in [&note, &dir] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
     }
 
     let can_open_note = fs::File::open(&note).is_ok();
