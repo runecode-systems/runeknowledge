@@ -29,8 +29,9 @@ RuneKnowledge is in early development. There is no public release yet.
 
 The experimental `rkn` CLI is a developer preview you can try from a source
 checkout. It lists and reads UTF-8 Markdown throughout an existing Notebook
-directory and supports byte-range edits to direct Markdown children. The full
-v0.1 headless CLI is planned.
+directory, resolves experimental note IDs within that directory, and supports
+byte-range edits to direct Markdown children. The full v0.1 headless CLI is
+planned.
 
 Build with `cargo build --offline --locked --bin rkn` using Rust 1.97.1.
 
@@ -68,6 +69,47 @@ control characters or non-UTF-8 bytes where the filesystem supports them.
 | 0 | Complete inspection, including an empty Notebook |
 | 1 | Partial inspection. Stdout contains the valid paths found and stderr describes skipped entries. |
 | 2 | Invalid arguments or unsafe root |
+| 4 | Root identity changed during inspection |
+| 5 | Fatal filesystem or output error |
+
+Use `rkn resolve <notebook> <note-id>` to find the current path of a note
+after a rename within the selected Notebook. Run it against the same example
+root.
+
+```sh
+target/debug/rkn resolve "$notebook" n42
+# Projects/Atlas/Meeting notes.md
+```
+
+`resolve` uses the same read-only inspection as `list`. It prints a single
+Notebook-relative path followed by a newline only when the complete inspection
+finds exactly one match. A complete inspection with duplicates reports all
+matching paths on stderr in UTF-8 byte order. An incomplete inspection reports
+the affected entries on stderr and leaves stdout empty.
+
+The frontmatter syntax is an experimental subset of YAML. A header begins on
+the first line, optionally after a UTF-8 BOM, and opens and closes with a line
+containing exactly `---`. It supports LF and CRLF and is limited to 8 KiB,
+including both delimiters and their line endings when present, excluding the
+BOM. If present, the single top-level `id: VALUE` field uses the same
+case-sensitive token as the CLI argument. IDs contain 1 to 128 ASCII letters,
+digits, underscores or hyphens, starting with a letter or digit.
+
+Headers can also contain empty lines and flat fields such as `type: meeting`.
+Each field uses an ASCII key starting with a letter and continuing with
+letters, digits, underscores or hyphens, followed by a colon and a space.
+Unrelated values can contain those same characters and spaces and start
+with a letter or digit. Surrounding ASCII spaces in values are ignored.
+Quoted fields, nested structures, comments, repeated IDs, keys such as
+`ID`, and unterminated headers make inspection incomplete. Ordinary body
+text, fenced examples outside frontmatter, and notes without an ID are
+ignored for ID matching.
+
+| `resolve` exit code | Meaning |
+| --- | --- |
+| 0 | Complete inspection with one match |
+| 1 | ID absent, ID duplicated, or inspection incomplete. Stdout is empty. |
+| 2 | Invalid arguments, invalid ID, or unsafe root |
 | 4 | Root identity changed during inspection |
 | 5 | Fatal filesystem or output error |
 

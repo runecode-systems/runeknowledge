@@ -32,6 +32,16 @@ fn list(root: &Path, cwd: &Path) -> Output {
         .unwrap()
 }
 
+fn resolve(fixture: &Fixture, id: impl AsRef<OsStr>) -> Output {
+    rkn()
+        .arg("resolve")
+        .arg(&fixture.root)
+        .arg(id)
+        .current_dir(fixture.scratch())
+        .output()
+        .unwrap()
+}
+
 fn splice_child(root: &Path, cwd: &Path, name: &str, fields: [&str; 3]) -> Child {
     rkn()
         .arg("splice")
@@ -605,4 +615,354 @@ fn listing_reports_fatal_stdout_errors() {
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         assert!(!output.stderr.is_empty());
     }
+}
+
+#[test]
+fn resolves_example_id_to_byte_exact_read_path() {
+    let fixture = Fixture::new();
+    let examples =
+        fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples")).unwrap();
+    let before = inventory(&examples);
+    let output = rkn()
+        .arg("resolve")
+        .arg(&examples)
+        .arg("n42")
+        .current_dir(fixture.scratch())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout, b"Projects/Atlas/Meeting notes.md\n");
+    let path = str::from_utf8(&output.stdout)
+        .unwrap()
+        .strip_suffix('\n')
+        .unwrap();
+    let output = read(&examples, path, fixture.scratch());
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, fs::read(examples.join(path)).unwrap());
+    assert_eq!(inventory(&examples), before);
+}
+
+#[test]
+fn resolves_after_external_rename_without_writes() {
+    let fixture = Fixture::new();
+    let old = "Atlas old";
+    let new = "Archive/雪 notes";
+    for dir in [old, new] {
+        fs::create_dir_all(fixture.root.join(dir)).unwrap();
+    }
+    let old = format!("{old}/Original.md");
+    let new = format!("{new}/Renamed.md");
+    let bytes = b"\xef\xbb\xbf---\r\nid: N42-a_b\r\ntype: setup meeting\r\n---\r\nold body\r\n";
+    fs::write(fixture.root.join(&old), bytes).unwrap();
+    for path in [&old, &new] {
+        if path == &new {
+            fs::rename(fixture.root.join(&old), fixture.root.join(&new)).unwrap();
+        }
+        let before = inventory(&fixture.root);
+        let output = resolve(&fixture, "N42-a_b");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, format!("{path}\n").as_bytes());
+        assert!(output.stderr.is_empty());
+        assert_eq!(inventory(&fixture.root), before);
+    }
+    let output = resolve(&fixture, "n42-a_b");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        str::from_utf8(&output.stderr)
+            .unwrap()
+            .contains("was not found")
+    );
+}
+
+#[test]
+fn reports_all_duplicate_paths_in_byte_order_without_writes() {
+    let paths = ["a.md", "sub/Copy name.md", "雪.md"];
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.root.join("sub")).unwrap();
+        let source = fixture.root.join(paths[order[0]]);
+        fs::write(&source, b"---\nid: n42\n---\n").unwrap();
+        for index in &order[1..] {
+            fs::copy(&source, fixture.root.join(paths[*index])).unwrap();
+        }
+        let before = inventory(&fixture.root);
+        let output = resolve(&fixture, "n42");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            str::from_utf8(&output.stderr).unwrap(),
+            "rkn: duplicate note ID \"n42\"\nrkn: \"a.md\"\nrkn: \"sub/Copy name.md\"\nrkn: \"雪.md\"\n"
+        );
+        assert_eq!(inventory(&fixture.root), before);
+    }
+}
+
+#[test]
+fn incomplete_resolution_withholds_matches_and_absence() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("match.md"), b"---\nid: n42\n---\n").unwrap();
+    fs::write(fixture.root.join("encoding.md"), b"\xff").unwrap();
+    fs::write(
+        fixture.root.join("metadata.md"),
+        b"---\nid: n42\n'id': another\n---\n",
+    )
+    .unwrap();
+    let outside = fixture.scratch().join("outside.md");
+    fs::write(&outside, b"---\nid: n42\n---\nprivate content\n").unwrap();
+    symlink(&outside, fixture.root.join("unsafe.md")).unwrap();
+
+    let before = inventory(&fixture.root);
+    for id in ["n42", "absent"] {
+        let output = resolve(&fixture, id);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = str::from_utf8(&output.stderr).unwrap();
+        assert!(stderr.starts_with("rkn: incomplete Notebook inspection\n"));
+        for (path, reason) in [
+            ("encoding.md", "UTF-8"),
+            ("metadata.md", "frontmatter"),
+            ("unsafe.md", "symbolic link"),
+        ] {
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains(path) && line.contains(reason)),
+                "{stderr}"
+            );
+        }
+        for undisclosed in [
+            "was not found",
+            "duplicate note",
+            "match.md",
+            "outside.md",
+            "private content",
+        ] {
+            assert!(!stderr.contains(undisclosed), "{stderr}");
+        }
+    }
+    assert_eq!(inventory(&fixture.root), before);
+}
+
+#[test]
+fn denied_entries_prevent_resolution_when_permissions_are_enforced() {
+    let fixture = Fixture::new();
+    let note = fixture.root.join("locked.md");
+    let dir = fixture.root.join("locked-dir");
+    fs::write(fixture.root.join("match.md"), b"---\nid: n42\n---\n").unwrap();
+    fs::write(&note, b"private content").unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("hidden.md"), b"private content").unwrap();
+    for path in [&note, &dir] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    let can_open = fs::File::open(&note).is_ok();
+    let can_enumerate = fs::read_dir(&dir).is_ok();
+    let output = resolve(&fixture, "n42");
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    if can_open && can_enumerate {
+        eprintln!("mode-000 denial unavailable to this test runner");
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = str::from_utf8(&output.stderr).unwrap();
+    for (path, accessible) in [("locked.md", can_open), ("locked-dir", can_enumerate)] {
+        if !accessible {
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains(path) && line.contains("Permission denied")),
+                "{stderr}"
+            );
+        }
+    }
+    assert!(!stderr.contains("private content"));
+}
+
+#[test]
+fn frontmatter_ignores_body_and_accepts_idless_headers() {
+    let fixture = Fixture::new();
+    for (name, contents) in [
+        ("empty.md", ""),
+        ("legacy.md", "# Note\nid: n42\n---\nid: n42\n---\n"),
+        ("snippet.md", "```yaml\n---\nid: n42\n---\n```\n"),
+        ("idless.md", "---\ntype: meeting notes\n\n---\n"),
+        ("no-id.md", "---\n---"),
+    ] {
+        fs::write(fixture.root.join(name), contents).unwrap();
+    }
+    fs::write(fixture.root.join("skip.txt"), b"---\nid: n42\n---\n").unwrap();
+    let output = resolve(&fixture, "n42");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        str::from_utf8(&output.stderr)
+            .unwrap()
+            .contains("was not found")
+    );
+
+    fs::write(fixture.root.join("only.md"), b"---\nid:  n42  \n---").unwrap();
+    let output = resolve(&fixture, "n42");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"only.md\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn rejects_unsupported_frontmatter_without_affecting_list_read_or_splice() {
+    let fixture = Fixture::new();
+    let note = fixture.root.join("note.md");
+    for contents in [
+        "---\nid: n42\nid: n42\n---\n",
+        "---\nid: n42\nid: other\n---\n",
+        "---\nid: \n---\n",
+        "---\nid:n42\n---\n",
+        "---\nid: n42/other\n---\n",
+        "---\nid: n42 # comment\n---\n",
+        "---\nid: 雪\n---\n",
+        "---\nid: 'n42'\n---\n",
+        "---\n\"id\": n42\n---\n",
+        "---\nID: n42\n---\n",
+        "---\nid : n42\n---\n",
+        "---\nmeta: nested\n  id: n42\n---\n",
+        "---\nid: n42\ntags: [meeting]\n---\n",
+        "---\n<<: *mapping\n---\n",
+        "---\ntype: |\n  meeting\n---\n",
+        "--- \nid: n42\n---\n",
+        "---\nid: n42\n",
+        "---\nid: n42\n...\n",
+        "---\nid: n42\n--- \n",
+    ] {
+        fs::write(&note, contents).unwrap();
+        let before = inventory(&fixture.root);
+        let output = resolve(&fixture, "n42");
+        assert_eq!(output.status.code(), Some(1), "{contents:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            str::from_utf8(&output.stderr)
+                .unwrap()
+                .contains("frontmatter")
+        );
+        assert_eq!(inventory(&fixture.root), before);
+
+        let output = list(&fixture.root, fixture.scratch());
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"note.md\n");
+        assert_eq!(
+            read(&fixture.root, "note.md", fixture.scratch()).stdout,
+            contents.as_bytes()
+        );
+    }
+    let base = fs::read(&note).unwrap();
+    let args = ["0", "3", &base.len().to_string()];
+    let payload = [base.as_slice(), b"new"].concat();
+    let output = splice(&fixture, args, &payload);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(note).unwrap(), [b"new", &base[3..]].concat());
+}
+
+#[test]
+fn bounds_id_and_header_and_validates_arguments_and_roots() {
+    let fixture = Fixture::new();
+    let id = "a".repeat(128);
+    let note = fixture.root.join("note.md");
+    let mut header = format!("---\nid: {id}\ntype: ");
+    header.push_str(&"a".repeat(8192 - header.len() - "\n---\n".len()));
+    header.push_str("\n---\n");
+    assert_eq!(header.len(), 8192);
+    fs::write(&note, format!("{header}# Body\n{}", "雪".repeat(8192))).unwrap();
+    assert!(resolve(&fixture, &id).status.success());
+
+    fs::write(&note, header.replacen("type: ", "type: a", 1)).unwrap();
+    let output = resolve(&fixture, &id);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        str::from_utf8(&output.stderr)
+            .unwrap()
+            .contains("exceeds 8192 bytes")
+    );
+
+    fs::write(&note, format!("---\nid: {id}a\n---\n")).unwrap();
+    let output = resolve(&fixture, &id);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        str::from_utf8(&output.stderr)
+            .unwrap()
+            .contains("invalid frontmatter id")
+    );
+
+    let oversized = format!("{id}a");
+    for id in ["", "-a", "a b", "a/b", "a\nb", "雪", &oversized] {
+        let output = resolve(&fixture, id);
+        assert_eq!(output.status.code(), Some(2), "{id:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(str::from_utf8(&output.stderr).unwrap().contains("note ID"));
+    }
+    let output = resolve(&fixture, OsStr::from_bytes(b"id\xff"));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+
+    let root = fixture.root.as_os_str();
+    let id = OsStr::new("n42");
+    for args in [vec![root], vec![root, id, id]] {
+        let output = rkn().arg("resolve").args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(str::from_utf8(&output.stderr).unwrap().contains("usage"));
+    }
+    let alias = fixture.scratch().join("alias");
+    symlink(&fixture.root, &alias).unwrap();
+    for (root, status) in [
+        (Path::new("notebook").to_owned(), 2),
+        (alias, 2),
+        (fixture.scratch().join("absent"), 5),
+    ] {
+        let output = rkn().arg("resolve").arg(root).arg(id).output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn resolution_reports_output_failures() {
+    let fixture = Fixture::new();
+    let note = fixture.root.join("note.md");
+    fs::write(&note, b"---\nid: n42\n---\n").unwrap();
+    let before = inventory(&fixture.root);
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    for stdout in [
+        Stdio::from(writer),
+        Stdio::from(fs::File::open(&note).unwrap()),
+    ] {
+        let output = rkn()
+            .arg("resolve")
+            .arg(&fixture.root)
+            .arg("n42")
+            .stdout(stdout)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        assert!(!output.stderr.is_empty());
+    }
+    let output = rkn()
+        .arg("resolve")
+        .arg(&fixture.root)
+        .arg("absent")
+        .stderr(fs::File::open(note).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(inventory(&fixture.root), before);
 }

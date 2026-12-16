@@ -48,6 +48,7 @@ Explore application-managed at-rest encryption and key custody if demand warrant
 
 - [x] Byte-exact Markdown CLI foundation. The `rkn` developer preview reads and splices a single existing UTF-8 Markdown file while preserving bytes outside the edit. [Developer preview](../../README.md#experimental-cli-from-source)
 - [x] Read-only Notebook inspection. The `rkn` developer preview lists readable UTF-8 Markdown in unmanaged directories and reads listed paths, including nested notes. [Example walkthrough](../../README.md#experimental-cli-from-source)
+- [x] Experimental note ID resolution. The `rkn` developer preview resolves an explicit frontmatter ID within a selected Notebook when complete read-only inspection finds a unique match, including after a rename. [Example walkthrough](../../README.md#experimental-cli-from-source)
 
 Product v0.1 remains upcoming until the full release gates pass. No later releases have shipped.
 

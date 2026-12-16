@@ -9,6 +9,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod resolve;
+pub use resolve::{Resolution, resolve};
+
 #[derive(Debug)]
 pub enum Error {
     Invalid(&'static str),
@@ -129,10 +132,9 @@ impl Notebook {
         Ok((current, bytes))
     }
 
-    fn read(&self, name: &Path) -> Result<Vec<u8>, Error> {
+    fn read(&self, name: &Path) -> Result<String, Error> {
         let (_, bytes) = self.snapshot(&self.root.join(name))?;
-        utf8(&bytes)?;
-        Ok(bytes)
+        String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))
     }
 
     fn check_inspection_root(&self) -> Result<(), Error> {
@@ -143,11 +145,11 @@ impl Notebook {
         })
     }
 
-    fn inspect(&self) -> Result<Listing, Error> {
-        let mut listing = Listing {
-            paths: Vec::new(),
-            diagnostics: Vec::new(),
-        };
+    fn inspect(
+        &self,
+        mut visit: impl FnMut(&str, &str) -> Result<(), Error>,
+    ) -> Result<Vec<ListDiagnostic>, Error> {
+        let mut diagnostics = Vec::new();
         let mut directories = vec![PathBuf::new()];
         while let Some(relative) = directories.pop() {
             let directory = self.root.join(&relative);
@@ -157,7 +159,7 @@ impl Notebook {
                 Ok(entries) => entries,
                 Err(error) if relative.as_os_str().is_empty() => return Err(error),
                 Err(error) => {
-                    listing.diagnostics.push(ListDiagnostic {
+                    diagnostics.push(ListDiagnostic {
                         path: relative,
                         error,
                     });
@@ -168,7 +170,7 @@ impl Notebook {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(error) => {
-                        listing.diagnostics.push(ListDiagnostic {
+                        diagnostics.push(ListDiagnostic {
                             path: relative.clone(),
                             error: error.into(),
                         });
@@ -176,23 +178,21 @@ impl Notebook {
                     }
                 };
                 let path = relative.join(entry.file_name());
-                if let Err(error) =
-                    self.inspect_entry(&entry, &path, &mut listing, &mut directories)
+                if let Err(error) = self.inspect_entry(&entry, &path, &mut visit, &mut directories)
                 {
-                    listing.diagnostics.push(ListDiagnostic { path, error });
+                    diagnostics.push(ListDiagnostic { path, error });
                 }
             }
         }
-        listing.paths.sort_unstable();
-        listing.diagnostics.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(listing)
+        diagnostics.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(diagnostics)
     }
 
     fn inspect_entry(
         &self,
         entry: &fs::DirEntry,
         path: &Path,
-        listing: &mut Listing,
+        visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
         directories: &mut Vec<PathBuf>,
     ) -> Result<(), Error> {
         let kind = entry.file_type()?;
@@ -206,8 +206,7 @@ impl Notebook {
         if kind.is_dir() {
             directories.push(path.to_owned());
         } else if path.extension() == Some(OsStr::new("md")) {
-            self.read(path)?;
-            listing.paths.push(name.to_owned());
+            visit(name, &self.read(path)?)?;
         }
         Ok(())
     }
@@ -288,11 +287,24 @@ fn relative_path(name: &OsStr) -> Result<&str, Error> {
 
 /// Inspect a stable local Notebook without writing. Paths are sorted by UTF-8 bytes.
 pub fn list(root: &Path) -> Result<Listing, Error> {
+    let mut paths = Vec::new();
+    let diagnostics = inspect(root, |path, _| {
+        paths.push(path.to_owned());
+        Ok(())
+    })?;
+    paths.sort_unstable();
+    Ok(Listing { paths, diagnostics })
+}
+
+fn inspect(
+    root: &Path,
+    visit: impl FnMut(&str, &str) -> Result<(), Error>,
+) -> Result<Vec<ListDiagnostic>, Error> {
     let notebook = Notebook::open(root)?;
     notebook.check_inspection_root()?;
-    let listing = notebook.inspect();
+    let result = notebook.inspect(visit);
     notebook.check_inspection_root()?;
-    listing
+    result
 }
 
 /// Read the existing UTF-8 file at a relative Markdown path exactly as stored.
@@ -306,7 +318,7 @@ pub fn read(root: &Path, name: &OsStr) -> Result<Vec<u8>, Error> {
     } else {
         direct_markdown_name(name)?
     };
-    Notebook::open(root)?.read(path)
+    Notebook::open(root)?.read(path).map(String::into_bytes)
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Error> {
