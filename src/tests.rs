@@ -18,6 +18,29 @@ fn name() -> &'static OsStr {
 }
 
 #[test]
+fn inspection_rejects_changed_root_identity() {
+    let fixture = fixture();
+    let notebook = Notebook::open(&fixture.root).unwrap();
+    let original = fixture.scratch().join("original");
+    fs::rename(&fixture.root, &original).unwrap();
+    assert!(matches!(
+        notebook.check_inspection_root(),
+        Err(Error::Stale)
+    ));
+    fs::create_dir(&fixture.root).unwrap();
+    assert!(matches!(
+        notebook.check_inspection_root(),
+        Err(Error::Stale)
+    ));
+    fs::remove_dir(&fixture.root).unwrap();
+    std::os::unix::fs::symlink(original, &fixture.root).unwrap();
+    assert!(matches!(
+        notebook.check_inspection_root(),
+        Err(Error::Stale)
+    ));
+}
+
+#[test]
 fn preserves_mode_and_skips_identical_edits() {
     let fixture = fixture();
     let path = fixture.root.join(name());

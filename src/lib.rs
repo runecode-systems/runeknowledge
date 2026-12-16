@@ -1,4 +1,4 @@
-//! Read and splice a direct Markdown child of a trusted local directory.
+//! Inspect and edit Markdown in a trusted local directory.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -62,21 +62,25 @@ pub enum Save {
     Committed,
 }
 
+#[derive(Debug)]
+pub struct Listing {
+    pub paths: Vec<String>,
+    pub diagnostics: Vec<ListDiagnostic>,
+}
+
+#[derive(Debug)]
+pub struct ListDiagnostic {
+    pub path: PathBuf,
+    pub error: Error,
+}
+
 struct Notebook {
     root: PathBuf,
     directory: File,
-    target: PathBuf,
 }
 
 impl Notebook {
-    fn open(root: &Path, name: &OsStr) -> Result<Self, Error> {
-        let name_bytes = name.as_bytes();
-        if name_bytes.contains(&b'/')
-            || name_bytes.contains(&b'\\')
-            || Path::new(name).extension() != Some(OsStr::new("md"))
-        {
-            return Err(Error::Invalid("expected one direct .md filename"));
-        }
+    fn open(root: &Path) -> Result<Self, Error> {
         let root_metadata = directory_metadata(root)?;
         let directory = File::open(root)?;
         if !same_identity(&root_metadata, &directory.metadata()?) {
@@ -86,7 +90,6 @@ impl Notebook {
         Ok(Self {
             root: root.to_owned(),
             directory,
-            target: root.join(name),
         })
     }
 
@@ -98,24 +101,115 @@ impl Notebook {
         Ok(())
     }
 
-    fn snapshot(&self) -> Result<(Metadata, Vec<u8>), Error> {
+    fn check_parent(&self, target: &Path) -> Result<(), Error> {
         self.check_root()?;
-        let before = regular_metadata(&self.target)?;
-        let mut target = File::open(&self.target)?;
-        let opened = target.metadata()?;
+        if let Some(parent) = target.parent().filter(|&parent| parent != self.root) {
+            directory_metadata(parent)?;
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self, target: &Path) -> Result<(Metadata, Vec<u8>), Error> {
+        self.check_parent(target)?;
+        let before = regular_metadata(target)?;
+        let mut file = File::open(target)?;
+        let opened = file.metadata()?;
         check_target(&opened)?;
         if !same_identity(&before, &opened) {
             return Err(Error::Stale);
         }
 
         let mut bytes = Vec::new();
-        target.read_to_end(&mut bytes)?;
-        self.check_root()?;
-        let current = regular_metadata(&self.target)?;
+        file.read_to_end(&mut bytes)?;
+        self.check_parent(target)?;
+        let current = regular_metadata(target)?;
         if !same_identity(&opened, &current) {
             return Err(Error::Stale);
         }
         Ok((current, bytes))
+    }
+
+    fn read(&self, name: &Path) -> Result<Vec<u8>, Error> {
+        let (_, bytes) = self.snapshot(&self.root.join(name))?;
+        utf8(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn check_inspection_root(&self) -> Result<(), Error> {
+        self.check_root().map_err(|error| match error {
+            Error::Invalid(_) => Error::Stale,
+            Error::Io(ref cause) if cause.kind() == io::ErrorKind::NotFound => Error::Stale,
+            other => other,
+        })
+    }
+
+    fn inspect(&self) -> Result<Listing, Error> {
+        let mut listing = Listing {
+            paths: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let mut directories = vec![PathBuf::new()];
+        while let Some(relative) = directories.pop() {
+            let directory = self.root.join(&relative);
+            let entries = match directory_metadata(&directory)
+                .and_then(|_| fs::read_dir(directory).map_err(Error::from))
+            {
+                Ok(entries) => entries,
+                Err(error) if relative.as_os_str().is_empty() => return Err(error),
+                Err(error) => {
+                    listing.diagnostics.push(ListDiagnostic {
+                        path: relative,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        listing.diagnostics.push(ListDiagnostic {
+                            path: relative.clone(),
+                            error: error.into(),
+                        });
+                        continue;
+                    }
+                };
+                let path = relative.join(entry.file_name());
+                if let Err(error) =
+                    self.inspect_entry(&entry, &path, &mut listing, &mut directories)
+                {
+                    listing.diagnostics.push(ListDiagnostic { path, error });
+                }
+            }
+        }
+        listing.paths.sort_unstable();
+        listing.diagnostics.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(listing)
+    }
+
+    fn inspect_entry(
+        &self,
+        entry: &fs::DirEntry,
+        path: &Path,
+        listing: &mut Listing,
+        directories: &mut Vec<PathBuf>,
+    ) -> Result<(), Error> {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(Error::Invalid("symbolic links are unsafe"));
+        }
+        if !kind.is_dir() && !kind.is_file() {
+            return Err(Error::Invalid("expected a real directory or regular file"));
+        }
+        let name = relative_path(path.as_os_str())?;
+        if kind.is_dir() {
+            directories.push(path.to_owned());
+        } else if path.extension() == Some(OsStr::new("md")) {
+            self.read(path)?;
+            listing.paths.push(name.to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -168,11 +262,51 @@ fn same_identity(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
 }
 
-/// Read the existing UTF-8 file exactly as stored.
+fn direct_markdown_name(name: &OsStr) -> Result<&Path, Error> {
+    let name_bytes = name.as_bytes();
+    let path = Path::new(name);
+    if name_bytes.contains(&b'/')
+        || name_bytes.contains(&b'\\')
+        || path.extension() != Some(OsStr::new("md"))
+    {
+        return Err(Error::Invalid("expected one direct .md filename"));
+    }
+    Ok(path)
+}
+
+fn relative_path(name: &OsStr) -> Result<&str, Error> {
+    let name = name
+        .to_str()
+        .ok_or(Error::Invalid("expected a valid UTF-8 relative path"))?;
+    if name.split('/').any(|part| {
+        matches!(part, "" | "." | "..") || part.chars().any(|c| c == '\\' || c.is_control())
+    }) {
+        return Err(Error::Invalid("expected an unambiguous relative path"));
+    }
+    Ok(name)
+}
+
+/// Inspect a stable local Notebook without writing. Paths are sorted by UTF-8 bytes.
+pub fn list(root: &Path) -> Result<Listing, Error> {
+    let notebook = Notebook::open(root)?;
+    notebook.check_inspection_root()?;
+    let listing = notebook.inspect();
+    notebook.check_inspection_root()?;
+    listing
+}
+
+/// Read the existing UTF-8 file at a relative Markdown path exactly as stored.
 pub fn read(root: &Path, name: &OsStr) -> Result<Vec<u8>, Error> {
-    let (_, bytes) = Notebook::open(root, name)?.snapshot()?;
-    utf8(&bytes)?;
-    Ok(bytes)
+    let path = if name.as_bytes().contains(&b'/') {
+        let path = Path::new(relative_path(name)?);
+        if path.extension() != Some(OsStr::new("md")) {
+            return Err(Error::Invalid("expected a relative .md path"));
+        }
+        path
+    } else {
+        direct_markdown_name(name)?
+    };
+    Notebook::open(root)?.read(path)
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Error> {
@@ -214,10 +348,12 @@ fn splice_with(
         ));
     }
 
-    let notebook = Notebook::open(root, name)?;
+    let name = direct_markdown_name(name)?;
+    let notebook = Notebook::open(root)?;
+    let target = root.join(name);
     let _lock = DirectoryLock::acquire(&notebook.directory)?;
 
-    let (original, current) = notebook.snapshot()?;
+    let (original, current) = notebook.snapshot(&target)?;
     if current != base {
         return Err(Error::Stale);
     }
@@ -235,7 +371,7 @@ fn splice_with(
     checkpoint(SaveStep::TempSync)?;
     staged.file.sync_all()?;
 
-    let (latest, contents) = notebook.snapshot().map_err(|error| match error {
+    let (latest, contents) = notebook.snapshot(&target).map_err(|error| match error {
         Error::Invalid(_) => Error::Stale,
         Error::Io(ref io_error) if io_error.kind() == io::ErrorKind::NotFound => Error::Stale,
         other => other,
@@ -245,7 +381,7 @@ fn splice_with(
     }
 
     checkpoint(SaveStep::Rename)
-        .and_then(|()| fs::rename(&staged.path, &notebook.target))
+        .and_then(|()| fs::rename(&staged.path, &target))
         .map_err(rename_error)?;
     staged.renamed = true;
 

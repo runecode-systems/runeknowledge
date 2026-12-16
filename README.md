@@ -28,10 +28,54 @@ RuneKnowledge is in early development. There is no public release yet.
 ## Experimental CLI (from source)
 
 The experimental `rkn` CLI is a developer preview you can try from a source
-checkout. It reads and edits one existing UTF-8 Markdown file directly inside
-an absolute Notebook directory. The full v0.1 headless CLI is planned.
+checkout. It lists and reads UTF-8 Markdown throughout an existing Notebook
+directory and supports byte-range edits to direct Markdown children. The full
+v0.1 headless CLI is planned.
 
-Build with `cargo build --offline --bin rkn` using Rust 1.97.1.
+Build with `cargo build --offline --locked --bin rkn` using Rust 1.97.1.
+
+From the checkout, inspect the synthetic example notebook and pass a listed
+path to `read`. [Example notebook](examples/)
+
+```sh
+notebook="$(pwd -P)/examples"
+target/debug/rkn list "$notebook"
+target/debug/rkn read "$notebook" 'Projects/Atlas/Meeting notes.md'
+```
+
+The example listing contains four notes.
+
+```text
+Inbox.md
+Projects/Atlas/Decisions.md
+Projects/Atlas/Meeting notes.md
+Projects/Atlas/種.md
+```
+
+Use an absolute Notebook root made up of real directories. `list` and `read`
+leave the Notebook contents and entries in place. `list` validates the contents
+of each `.md` file and prints root-relative paths in UTF-8 byte order, one per
+line. Quote paths with spaces when passing them to `read`. Regular files with
+other extensions are skipped. Symlinks, special files, hard-linked Markdown,
+unreadable entries, invalid Markdown encoding, and names with invalid UTF-8,
+control characters or backslashes produce diagnostics on stderr.
+
+For direct-child notes, `read` and `splice` accept exact filenames containing
+control characters or non-UTF-8 bytes where the filesystem supports them.
+
+| `list` exit code | Meaning |
+| --- | --- |
+| 0 | Complete inspection, including an empty Notebook |
+| 1 | Partial inspection. Stdout contains the valid paths found and stderr describes skipped entries. |
+| 2 | Invalid arguments or unsafe root |
+| 4 | Root identity changed during inspection |
+| 5 | Fatal filesystem or output error |
+
+All commands assume a stable, trusted local directory. Path-based checks cannot
+guarantee containment if another process deliberately replaces files or
+directories during an operation. Filesystem reads may update access times.
+
+Try a direct-child splice in a disposable Notebook.
 
 ```sh
 # Run from the checkout using a disposable Notebook.
@@ -44,15 +88,15 @@ target/debug/rkn read "$notebook" note.md  # hi followed by the original CRLF
 ```
 
 Offsets are half-open byte positions on UTF-8 boundaries. An identical edit
-leaves the file in place. Exit codes are 0 for success, 2 for invalid input,
-3 for Busy, 4 for Stale, 5 for an I/O error before commit, 6 for Unknown,
+leaves the file in place. The `read` and `splice` exit codes are 0 for success,
+2 for invalid input, 3 for Busy, 4 for Stale, 5 for an I/O error before commit, 6 for Unknown,
 and 7 for committed with durability unconfirmed. After an uncertain outcome
 or lost acknowledgement, reread the Markdown path before retrying. Reads leave
 orphan temporary files alone.
 
-Use disposable ordinary files in a stable, trusted local directory with
-working directory locks and directory sync. Give `rkn` exclusive editing
-access during the trial. An outside editor can race the final rename.
+Use disposable ordinary files on a filesystem with working directory locks
+and directory sync. Give `rkn` exclusive editing access during the trial.
+An outside editor can race the final rename.
 Replacement changes the inode and can drop ACLs and extended attributes.
 The process-kill checks cover complete old and new files, while actual
 power-loss behavior depends on the filesystem and storage.
