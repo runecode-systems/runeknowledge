@@ -1,4 +1,4 @@
-use runeknowledge::{Error, list, read, splice};
+use runeknowledge::{Error, ListDiagnostic, Resolution, list, read, resolve, splice};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -39,17 +39,11 @@ fn run() -> Result<ExitCode, Error> {
 
             if !listing.diagnostics.is_empty() {
                 let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
-                for diagnostic in listing.diagnostics {
-                    let path = if diagnostic.path.as_os_str().is_empty() {
-                        Path::new(".")
-                    } else {
-                        &diagnostic.path
-                    };
-                    writeln!(stderr, "rkn: {path:?}: {}", diagnostic.error)?;
-                }
+                write_diagnostics(&mut stderr, listing.diagnostics)?;
                 return Ok(ExitCode::from(1));
             }
         }
+        [command, root, id] if command == "resolve" => return resolve_command(Path::new(root), id),
         [command, root, name] if command == "read" => {
             let bytes = read(Path::new(root), name)?;
             let mut stdout = io::stdout().lock();
@@ -74,11 +68,49 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn splice ROOT NAME.md START END BASE_LEN",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn splice ROOT NAME.md START END BASE_LEN",
             ));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
+    let resolution = resolve(root, id)?;
+    if let Resolution::Found(path) = resolution {
+        let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+        stdout.write_all(format!("{path}\n").as_bytes())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+    match resolution {
+        Resolution::Missing => writeln!(stderr, "rkn: note ID {id:?} was not found")?,
+        Resolution::Duplicate(paths) => {
+            writeln!(stderr, "rkn: duplicate note ID {id:?}")?;
+            for path in paths {
+                writeln!(stderr, "rkn: {path:?}")?;
+            }
+        }
+        Resolution::Incomplete(diagnostics) => {
+            writeln!(stderr, "rkn: incomplete Notebook inspection")?;
+            write_diagnostics(&mut stderr, diagnostics)?;
+        }
+        Resolution::Found(_) => unreachable!(),
+    }
+    Ok(ExitCode::from(1))
+}
+
+fn write_diagnostics(stderr: &mut File, diagnostics: Vec<ListDiagnostic>) -> io::Result<()> {
+    for diagnostic in diagnostics {
+        let path = if diagnostic.path.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &diagnostic.path
+        };
+        writeln!(stderr, "rkn: {path:?}: {}", diagnostic.error)?;
+    }
+    Ok(())
 }
 
 fn number(arg: &OsStr) -> Result<usize, Error> {

@@ -41,6 +41,22 @@ fn inspection_rejects_changed_root_identity() {
 }
 
 #[test]
+fn inspection_rechecks_root_after_visiting_a_note() {
+    let fixture = fixture();
+    let mut visited = false;
+    let result = inspect(&fixture.root, |path, contents| {
+        assert_eq!(path, "note.md");
+        assert_eq!(contents, "old");
+        visited = true;
+        fs::rename(&fixture.root, fixture.scratch().join("original"))?;
+        fs::create_dir(&fixture.root)?;
+        Ok(())
+    });
+    assert!(visited);
+    assert!(matches!(result, Err(Error::Stale)));
+}
+
+#[test]
 fn preserves_mode_and_skips_identical_edits() {
     let fixture = fixture();
     let path = fixture.root.join(name());
