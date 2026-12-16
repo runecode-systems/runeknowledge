@@ -8,7 +8,7 @@ Interoperability rule. Humans and agents use the same knowledge types and revisi
 
 ## v0.1 headless agent interface
 
-Expose the standalone CLI against the same Rust library that powers the desktop application, including permission checks, query plan, commit journal and revision semantics. It must run without the GUI, an active account server, an AI model or a specific agent harness. Offer machine-readable JSON schemas, stable exit semantics and examples that any command-capable agent can use.
+Expose `rkn` as a standalone CLI against the same Rust library that powers the desktop application, including permission checks, query plan, commit journal and revision semantics. It must run without the GUI, an active account server, an AI model or a specific agent harness. Offer machine-readable JSON schemas, stable exit semantics and examples that any command-capable agent can use.
 
 Required capabilities. Discover authorized Workspace/Notebook and collection scopes. Search, read records and their precise source evidence, query structured data, traverse typed relationships and backlinks, and inspect revisions. Create and update drafts, attach supported sources and propose changes to approved records. Require a resolved actor, explicit destination, schema and expected revision for mutations. Attribute author and evidence, reject stale or ambiguous requests and preserve existing approved decisions until a properly authorized review applies the proposal. An identical retry must not duplicate a write.
 
@@ -31,15 +31,15 @@ A process with direct access to an entire home directory can bypass our API. Run
 
 ## Proposed CLI schema v1 — product v0.1 (G1)
 
-The executable name and payloads below are proposals for RuneKnowledge. Publish machine-readable schemas, examples and compatibility tests with the first implementation. Every request supplies a resolved actor and collection scope through the invocation or authenticated session. Reject ambiguous workspace names and implicit writes to the last open tab.
+The `rkn` commands and payloads below are proposed for the full v0.1 headless CLI. Publish machine-readable schemas, examples and compatibility tests with that implementation. Every request supplies a resolved actor and collection scope through the invocation or authenticated session. Reject ambiguous workspace names and implicit writes to the last open tab.
 
 ```sh
-runeknowledge search "token refresh" --collection c2 --json
-runeknowledge backlinks --collection c2 --id n8 --json
-runeknowledge read --collection c2 --id n8 --revision r7 --include-sources --json
-runeknowledge query --workspace w1 --file pending.query --json
-runeknowledge changes --collection c2 --after cursor7 --json
-runeknowledge propose --collection c2 --id n8 --base r7 --op op42 --stdin --json
+rkn search "token refresh" --collection c2 --json
+rkn backlinks --collection c2 --id n8 --json
+rkn read --collection c2 --id n8 --revision r7 --include-sources --json
+rkn query --workspace w1 --file pending.query --json
+rkn changes --collection c2 --after cursor7 --json
+rkn propose --collection c2 --id n8 --base r7 --op op42 --stdin --json
 ```
 
 Use standard output for a single UTF-8 JSON response, standard error for diagnostics and a nonzero exit for failure. Do not place tokens, large bodies or sensitive prompts in command arguments. Accept a request from standard input or a restricted file. The examples use fictional data.

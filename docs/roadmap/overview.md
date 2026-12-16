@@ -18,7 +18,7 @@ The standalone MVP has nine locked capabilities. Changes require an explicit pro
 - [ ] Provide [scoped search](05-search-relationships.md#v01-search-topics-and-connected-knowledge), structured filters, stable links, typed relationships and authorized backlinks. [V01-5](08-delivery-verification.md#v01-5-retrieval)
 - [ ] Enforce [collection privacy and one-way private links](03-workspaces-privacy-sync.md#one-way-links) across search, previews, counts, exports and CLI operations. [V01-6](08-delivery-verification.md#v01-6-privacy)
 - [ ] Keep [portable originals and meaningful revision history](02-portability-recovery.md#v01-portability-and-local-history-commitments) with compare, restore, interrupted-write recovery, export and clean-system restoration. [V01-7](08-delivery-verification.md#v01-7-portability-history-and-recovery)
-- [ ] Provide an [offline headless CLI](06-agents-extensions.md#v01-headless-agent-interface) for scoped retrieval, draft writes and reviewed proposals through the shared Rust engine. [V01-8](08-delivery-verification.md#v01-8-cli)
+- [ ] Provide `rkn` as a full [offline headless CLI](06-agents-extensions.md#v01-headless-agent-interface) for scoped retrieval, draft writes and reviewed proposals through the shared Rust engine. [V01-8](08-delivery-verification.md#v01-8-cli)
 
 Release requires passing acceptance cases, clean installation, offline use, restoration and desktop platform qualification. [Delivery plan and release checks](08-delivery-verification.md#v01-release-gate-and-living-roadmap)
 
@@ -44,9 +44,11 @@ Explore application-managed at-rest encryption and key custody if demand warrant
 
 ## Complete
 
-### v0.1
+### v0.1 groundwork
 
-No capabilities have qualified as complete yet. Record a capability here when its implementation and applicable verification evidence are on `main`. Keep the release itself under Upcoming until the full v0.1 release gates pass. No later releases have shipped.
+- [x] Byte-exact Markdown CLI foundation. The `rkn` developer preview reads and splices a single existing UTF-8 Markdown file while preserving bytes outside the edit. [Developer preview](../../README.md#experimental-cli-from-source)
+
+Product v0.1 remains upcoming until the full release gates pass. No later releases have shipped.
 
 ## Detailed specifications
 

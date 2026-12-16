@@ -27,20 +27,20 @@ RuneKnowledge is in early development. There is no public release yet.
 
 ## Experimental CLI (from source)
 
-The experimental `rk` CLI is a developer preview you can try from a source
+The experimental `rkn` CLI is a developer preview you can try from a source
 checkout. It reads and edits one existing UTF-8 Markdown file directly inside
-an absolute Notebook directory.
+an absolute Notebook directory. The full v0.1 headless CLI is planned.
 
-Build with `cargo build --offline` using Rust 1.97.1.
+Build with `cargo build --offline --bin rkn` using Rust 1.97.1.
 
 ```sh
 # Run from the checkout using a disposable Notebook.
-notebook=$(mktemp -d /private/tmp/rk-example.XXXXXX)
+notebook=$(mktemp -d /private/tmp/rkn-example.XXXXXX)
 printf 'hello\r\n' > "$notebook/note.md"
-target/debug/rk read "$notebook" note.md
+target/debug/rkn read "$notebook" note.md
 # Send the seven original bytes, followed immediately by the replacement.
-printf 'hello\r\nhi' | target/debug/rk splice "$notebook" note.md 0 5 7
-target/debug/rk read "$notebook" note.md  # hi followed by the original CRLF
+printf 'hello\r\nhi' | target/debug/rkn splice "$notebook" note.md 0 5 7
+target/debug/rkn read "$notebook" note.md  # hi followed by the original CRLF
 ```
 
 Offsets are half-open byte positions on UTF-8 boundaries. An identical edit
@@ -51,7 +51,7 @@ or lost acknowledgement, reread the Markdown path before retrying. Reads leave
 orphan temporary files alone.
 
 Use disposable ordinary files in a stable, trusted local directory with
-working directory locks and directory sync. Give `rk` exclusive editing
+working directory locks and directory sync. Give `rkn` exclusive editing
 access during the trial. An outside editor can race the final rename.
 Replacement changes the inode and can drop ACLs and extended attributes.
 The process-kill checks cover complete old and new files, while actual
