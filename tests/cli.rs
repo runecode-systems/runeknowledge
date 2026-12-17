@@ -8,6 +8,8 @@ mod common;
 mod index;
 #[path = "cli/index_isolation.rs"]
 mod index_isolation;
+#[path = "cli/portable_notebook.rs"]
+mod portable_notebook;
 #[path = "cli/search.rs"]
 mod search;
 #[path = "cli/stable_link.rs"]
