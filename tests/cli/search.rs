@@ -1,3 +1,4 @@
+use super::common::write_literal_notes;
 use super::{
     Fixture, OsStr, OsStrExt, Output, Path, PermissionsExt, Stdio, fs, inventory, read, rkn,
     symlink,
@@ -46,22 +47,7 @@ fn searches_example_notebook_and_reads_both_paths_without_edits() {
 #[test]
 fn searches_literal_source_lines_independent_of_frontmatter() {
     let fixture = Fixture::new();
-    let note = fixture.root.join("sample.md");
-    fs::write(
-        &note,
-        concat!(
-            "---\r\nid: duplicate\r\ninvalid: [ café.* ]\r\n---\r\n\r\n```\n",
-            " café.*  café.* \r\n CAFÉ.* \n cafe\u{301}.* \n caféX \n",
-            "café.*\n café.\n* \n```\n café.* ",
-        ),
-    )
-    .unwrap();
-    fs::write(
-        fixture.root.join("other.md"),
-        "---\nid: duplicate\n---\n café.* ",
-    )
-    .unwrap();
-    fs::write(fixture.root.join("ignored.txt"), " café.* ").unwrap();
+    write_literal_notes(&fixture.root);
     let before = inventory(&fixture.root);
     let output = search(&fixture, " café.* ");
     assert!(output.status.success(), "{output:?}");

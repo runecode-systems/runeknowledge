@@ -216,6 +216,27 @@ files. Recipes use the installed tools and run Cargo offline, with the
 lockfile enforced for typechecking, linting and tests. These checks are for
 local Rust development and review.
 
+### Optional SQLite rebuild proof
+
+Run the four synthetic tests with an explicitly selected SQLite CLI that
+supports FTS5 with the `unicode61` tokenizer. On macOS, use the system binary.
+
+```sh
+RKN_TEST_SQLITE=/usr/bin/sqlite3 \
+  cargo test --locked --offline --lib index_proof -- --ignored
+```
+
+The tests rebuild from disposable Markdown fixtures and stage the database
+beside the copied Notebook. They check publication after complete inspection,
+external edits, deletions, renames and recovery of discarded index state.
+`just quality` skips these tests and requires no SQLite executable. The
+`rkn search` preview still scans Markdown directly.
+
+The proof compares SQLite's case-sensitive `instr` scan with the literal
+preview. FTS5 `MATCH` uses tokens. For example, `friday` matches the token
+`Friday`, while the substring `rida` matches only in the literal scan.
+[Prototype evidence](docs/roadmap/09-research-prototypes.md#rebuildable-sqlitefts5-proof)
+
 ### Review guidance
 
 - Explain why the code takes an approach when a constraint, invariant or

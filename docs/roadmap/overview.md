@@ -50,6 +50,7 @@ Explore application-managed at-rest encryption and key custody if demand warrant
 - [x] Read-only Notebook inspection. The `rkn` developer preview lists readable UTF-8 Markdown in unmanaged directories and reads listed paths, including nested notes. [Example walkthrough](../../README.md#experimental-cli-from-source)
 - [x] Experimental note ID resolution. The `rkn` developer preview resolves an explicit frontmatter ID within a selected Notebook when complete read-only inspection finds a unique match, including after a rename. [Example walkthrough](../../README.md#experimental-cli-from-source)
 - [x] Literal Notebook search. The `rkn` developer preview scans Markdown within one Notebook and returns bounded excerpts with source paths and line numbers. [Example walkthrough](../../README.md#search-a-notebook)
+- [x] Synthetic SQLite/FTS5 rebuild proof. Opt-in tests verify full rebuilds, external edit reconciliation and recovery from discarded index state. [Prototype evidence](09-research-prototypes.md#rebuildable-sqlitefts5-proof)
 
 Product v0.1 remains upcoming until the full release gates pass. No later releases have shipped.
 

@@ -2,7 +2,7 @@ mod common;
 #[path = "cli/search.rs"]
 mod search;
 
-use common::Fixture;
+use common::{Fixture, inventory};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
@@ -342,46 +342,6 @@ fn listing_is_global_and_read_only_across_creation_orders_and_working_directorie
         }
         assert_eq!(inventory(&fixture.root), before);
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct EntryState {
-    path: std::path::PathBuf,
-    inode: u64,
-    mode: u32,
-    links: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-    bytes: Vec<u8>,
-}
-
-fn inventory(root: &Path) -> Vec<EntryState> {
-    let mut paths = vec![root.to_owned()];
-    let mut states = Vec::new();
-    while let Some(path) = paths.pop() {
-        let metadata = fs::symlink_metadata(&path).unwrap();
-        let bytes = if metadata.is_dir() {
-            paths.extend(
-                fs::read_dir(&path)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path()),
-            );
-            Vec::new()
-        } else {
-            fs::read(&path).unwrap()
-        };
-        states.push(EntryState {
-            path,
-            inode: metadata.ino(),
-            mode: metadata.mode(),
-            links: metadata.nlink(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-            bytes,
-        });
-    }
-    states.sort_by(|a, b| a.path.cmp(&b.path));
-    states
 }
 
 #[test]

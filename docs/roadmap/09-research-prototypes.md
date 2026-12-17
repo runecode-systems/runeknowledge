@@ -64,6 +64,37 @@ For v0.1, load the synthetic corpus into SQLite and verify identity, ordering, p
 
 [Storage and query design](05-search-relationships.md#storage-decisions)
 
+#### Rebuildable SQLite/FTS5 proof
+
+Verified four opt-in tests on macOS 26.6.2 (arm64) with Rust 1.97.1 and
+`/usr/bin/sqlite3` 3.51.0. The tests reuse the four Markdown examples from
+`dcee35d` and the CLI's synthetic literal search fixture.
+[Reproduction command](../../README.md#optional-sqlite-rebuild-proof)
+
+Each test starts in a private scratch directory. The proof uses the existing
+Notebook traversal and builds a fresh sibling database in one transaction.
+It checks SQLite and FTS5 integrity, compares stored rows with inspected
+Markdown, rechecks the source, and publishes the closed database with a
+same-directory rename. The tests verify logical equality after a clean rebuild,
+reconciliation after edit, delete and rename, and preservation of the
+previous generation after incomplete inspection or a superseded snapshot.
+They also recover from a missing, truncated or corrupt database and an
+unfinished shadow transaction. Markdown remains authoritative.
+
+The literal comparison uses `instr` and checks path, line, excerpt, order and
+the 50-result cap. FTS5 `MATCH` with `unicode61` agrees on the example token
+`Friday` and differs on case, substrings and punctuation. Index rows use
+generation-local path and line locators. The rename test also verifies
+experimental ID resolution directly from Markdown.
+
+The explicit test executable keeps the proof offline and avoids adding a Cargo
+dependency. A mock would leave SQLite persistence and FTS5 behavior untested.
+Compare a system-linked Rust driver with bundled SQLite when selecting a
+production driver, including licensing, platform feature coverage, offline
+build inputs and binary size. Concurrent updates, crash durability, supported
+platform qualification, full Stage 1, Q1 and v0.1 retrieval acceptance remain
+open. [Index lifecycle](05-search-relationships.md#index-lifecycle)
+
 ### P4 Original files and recognition
 
 Round-trip unfamiliar front matter, ordinary Markdown, third-party SVG and a corrected transcript through a fresh checkout. For v0.1, run handwriting and audio review with recognition disabled, including both note presentations. Evaluate configured recognition services separately after the MVP. Preserve failed samples with permission. Use fictional content in published fixtures.
