@@ -34,6 +34,8 @@ phrases, and supports byte-range edits to direct Markdown children. The full
 v0.1 headless CLI is planned.
 
 Build with `cargo build --offline --locked --bin rkn` using Rust 1.97.1.
+On macOS arm64 the build also needs a local C compiler and the locked Cargo
+dependencies available offline. The index commands use bundled SQLite.
 
 From the checkout, inspect the synthetic example notebook and pass a listed
 path to `read`. [Example notebook](examples/)
@@ -158,6 +160,55 @@ and elapsed time depend on the Notebook.
 
 Exactly 50 matching lines fit. Truncation means at least 51 matching lines
 were found in inspected files.
+
+### Rebuild and verify an external index
+
+The index commands are available in the macOS arm64 developer preview. Use an
+absolute index file path under an existing directory outside the Notebook. Both
+path hierarchies must contain real directories on a trusted, stable local
+filesystem.
+
+```sh
+cache_dir="$(mktemp -d "${TMPDIR:-/tmp}/rkn-index.XXXXXXXX")"
+cache_dir="$(cd "$cache_dir" && pwd -P)"
+target/debug/rkn index rebuild "$notebook" "$cache_dir/index.sqlite"
+target/debug/rkn index verify "$notebook" "$cache_dir/index.sqlite"
+```
+
+`rebuild` scans Markdown completely, builds and validates a SQLite/FTS5 image
+in memory, then checks the source again before publishing. It stages and syncs
+a private file in the cache directory. Publication is atomic and requires an
+absent destination or a validated generation bound to the same canonical
+Notebook path and directory identity. An incomplete source or failed
+pre-publication check preserves the previous file.
+
+`verify` checks the cache read-only and compares its exact manifest against
+fresh Markdown. Both commands leave the Notebook untouched. The cache contains
+plaintext copies of Markdown, including original line endings, and indexed
+lines. Published files use mode `0600`. A scan stops when Markdown contents
+and traversed relative paths would exceed 16 MiB. The SQLite image is limited
+to 64 MiB. Line count and content affect cache size and memory use.
+`rkn search` continues to scan Markdown directly.
+
+| Exit | Stdout | Meaning |
+| --- | --- | --- |
+| 0 | `rebuilt` or `current` | Published a generation or verified that it matches the Notebook |
+| 1 | `unusable` | Missing cache during verification, or a foreign, incompatible, corrupt or obstructed cache |
+| 1 | Empty | Incomplete Notebook inspection with diagnostics on stderr |
+| 2 | Empty | Invalid arguments, unsafe path, or image size limit exceeded during construction |
+| 3 | Empty | Cache directory busy during rebuild |
+| 4 | `stale` | A usable cache differs from the current Markdown |
+| 4 | Empty | An observed change invalidated the operation |
+| 5 | Empty where possible | Filesystem, cache construction, or output failure. If publication succeeded and the acknowledgement failed, stderr reports that the index was published. |
+| 6 | Empty | Publication outcome unknown |
+| 7 | Empty | Publication succeeded with durability unconfirmed |
+
+For an unusable cache, choose a new absent path or deliberately remove the
+unwanted file separately. Unexpected journals, WAL and shared-memory sidecars
+are left alone. After an unknown or unconfirmed publication, run `verify`
+before retrying. Rebuilds cooperate through a lock on the cache directory.
+Independent edits and path changes can still race the final checks. The
+filesystem contract requires trusted directories and a stable path hierarchy.
 
 ### Read and edit safely
 

@@ -95,6 +95,24 @@ build inputs and binary size. Concurrent updates, crash durability, supported
 platform qualification, full Stage 1, Q1 and v0.1 retrieval acceptance remain
 open. [Index lifecycle](05-search-relationships.md#index-lifecycle)
 
+#### External index commands on macOS arm64
+
+The developer preview uses rusqlite 0.41.0 with bundled SQLite 3.54.1 and
+FTS5. The offline Cargo lock pins an 11-crate closure. On macOS 26.6.2 arm64
+with Rust 1.97.1 and Apple Clang 21.0.0, equivalent locked release builds
+weighed 560,880 bytes at baseline and 2,506,064 bytes with the commands.
+The feature build links SQLite statically and lists only libSystem as a
+dynamic dependency.
+
+A synthetic workload with 1,200 notes, 153,600 lines and 11,706,720 bytes of
+Markdown produced a 41,631,744-byte image. Peak RSS was 225,738,752 bytes
+for rebuild and 131,645,440 bytes for read-only verification. Both commands
+compare an exact-byte manifest, and verification checks the stored FTS rows
+and inverted index. Qualification covered rejected foreign and malformed
+images, observed races, no-clobber publication and process kills before and
+after rename. The index remains separate from literal search. Linux and
+power-loss qualification remain open. [Command contract](../../README.md#rebuild-and-verify-an-external-index)
+
 ### P4 Original files and recognition
 
 Round-trip unfamiliar front matter, ordinary Markdown, third-party SVG and a corrected transcript through a fresh checkout. For v0.1, run handwriting and audio review with recognition disabled, including both note presentations. Evaluate configured recognition services separately after the MVP. Preserve failed samples with permission. Use fictional content in published fixtures.

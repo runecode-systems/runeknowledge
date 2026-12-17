@@ -9,10 +9,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod index;
 mod resolve;
 mod search;
 pub use resolve::{Resolution, resolve};
 pub use search::{SearchHit, SearchResults, search};
+
+const INDEX_INPUT_LIMIT: &str = "Notebook exceeds the cache input size limit";
 
 #[derive(Debug)]
 pub enum Error {
@@ -115,6 +119,14 @@ impl Notebook {
     }
 
     fn snapshot(&self, target: &Path) -> Result<(Metadata, Vec<u8>), Error> {
+        self.snapshot_with_budget(target, None)
+    }
+
+    fn snapshot_with_budget(
+        &self,
+        target: &Path,
+        remaining: Option<&mut usize>,
+    ) -> Result<(Metadata, Vec<u8>), Error> {
         self.check_parent(target)?;
         let before = regular_metadata(target)?;
         let mut file = File::open(target)?;
@@ -125,10 +137,23 @@ impl Notebook {
         }
 
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        let bounded = remaining.is_some();
+        if let Some(remaining) = remaining {
+            // Reserve the read allowance even if a partial read fails.
+            let size =
+                usize::try_from(opened.len()).map_err(|_| Error::Invalid(INDEX_INPUT_LIMIT))?;
+            *remaining = remaining
+                .checked_sub(size)
+                .ok_or(Error::Invalid(INDEX_INPUT_LIMIT))?;
+            file.take(opened.len()).read_to_end(&mut bytes)?;
+        } else {
+            file.read_to_end(&mut bytes)?;
+        }
         self.check_parent(target)?;
         let current = regular_metadata(target)?;
-        if !same_identity(&opened, &current) {
+        if !same_identity(&opened, &current)
+            || (bounded && (bytes.len() as u64 != opened.len() || current.len() != opened.len()))
+        {
             return Err(Error::Stale);
         }
         Ok((current, bytes))
@@ -151,9 +176,20 @@ impl Notebook {
         &self,
         mut visit: impl FnMut(&str, &str) -> Result<(), Error>,
     ) -> Result<Vec<ListDiagnostic>, Error> {
+        self.inspect_with(
+            |entry, path| Self::inspect_entry(entry, path, |name| visit(name, &self.read(path)?)),
+            |_| false,
+        )
+    }
+
+    fn inspect_with(
+        &self,
+        mut inspect_entry: impl FnMut(&fs::DirEntry, &Path) -> Result<bool, Error>,
+        stop: impl Fn(&Error) -> bool,
+    ) -> Result<Vec<ListDiagnostic>, Error> {
         let mut diagnostics = Vec::new();
         let mut directories = vec![PathBuf::new()];
-        while let Some(relative) = directories.pop() {
+        'scan: while let Some(relative) = directories.pop() {
             let directory = self.root.join(&relative);
             let entries = match directory_metadata(&directory)
                 .and_then(|_| fs::read_dir(directory).map_err(Error::from))
@@ -180,9 +216,16 @@ impl Notebook {
                     }
                 };
                 let path = relative.join(entry.file_name());
-                if let Err(error) = self.inspect_entry(&entry, &path, &mut visit, &mut directories)
-                {
-                    diagnostics.push(ListDiagnostic { path, error });
+                match inspect_entry(&entry, &path) {
+                    Ok(true) => directories.push(path),
+                    Ok(false) => {}
+                    Err(error) => {
+                        let stop_scan = stop(&error);
+                        diagnostics.push(ListDiagnostic { path, error });
+                        if stop_scan {
+                            break 'scan;
+                        }
+                    }
                 }
             }
         }
@@ -191,12 +234,10 @@ impl Notebook {
     }
 
     fn inspect_entry(
-        &self,
         entry: &fs::DirEntry,
         path: &Path,
-        visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
-        directories: &mut Vec<PathBuf>,
-    ) -> Result<(), Error> {
+        visit: impl FnOnce(&str) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let kind = entry.file_type()?;
         if kind.is_symlink() {
             return Err(Error::Invalid("symbolic links are unsafe"));
@@ -205,12 +246,10 @@ impl Notebook {
             return Err(Error::Invalid("expected a real directory or regular file"));
         }
         let name = relative_path(path.as_os_str())?;
-        if kind.is_dir() {
-            directories.push(path.to_owned());
-        } else if path.extension() == Some(OsStr::new("md")) {
-            visit(name, &self.read(path)?)?;
+        if kind.is_file() && path.extension() == Some(OsStr::new("md")) {
+            visit(name)?;
         }
-        Ok(())
+        Ok(kind.is_dir())
     }
 }
 

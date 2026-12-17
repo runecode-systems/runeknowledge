@@ -47,6 +47,9 @@ fn run() -> Result<ExitCode, Error> {
         [command, root, phrase] if command == "search" => {
             return search_command(Path::new(root), phrase);
         }
+        [command, action, root, target] if command == "index" => {
+            return index_command(action, Path::new(root), Path::new(target));
+        }
         [command, root, name] if command == "read" => {
             let bytes = read(Path::new(root), name)?;
             let mut stdout = io::stdout().lock();
@@ -71,11 +74,69 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE",
             ));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn index_command(action: &OsStr, root: &Path, target: &Path) -> Result<ExitCode, Error> {
+    use runeknowledge::index::{self, Freshness, IndexError};
+
+    let result = match action.to_str() {
+        Some("rebuild") => index::rebuild(root, target).map(|()| ("rebuilt", 0)),
+        Some("verify") => index::verify(root, target).map(|status| match status {
+            Freshness::Current => ("current", 0),
+            Freshness::Stale => ("stale", 4),
+        }),
+        _ => {
+            return Err(Error::Invalid(
+                "usage: rkn index (rebuild|verify) ROOT INDEX_FILE",
+            ));
+        }
+    };
+    let (status, code) = match result {
+        Ok(success) => success,
+        Err(IndexError::Unusable) => ("unusable", 1),
+        Err(IndexError::Incomplete(diagnostics)) => {
+            let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+            writeln!(stderr, "rkn: incomplete Notebook inspection")?;
+            write_diagnostics(&mut stderr, diagnostics)?;
+            return Ok(ExitCode::from(1));
+        }
+        Err(IndexError::Filesystem(Error::Busy)) => {
+            let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+            writeln!(stderr, "rkn: cache directory is busy")?;
+            return Ok(ExitCode::from(3));
+        }
+        Err(IndexError::Filesystem(error)) => return Err(error),
+    };
+    let output = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|fd| writeln!(File::from(fd), "{status}"));
+    if let Err(error) = output {
+        let mut stderr = io::stderr().lock();
+        let _ = if status == "rebuilt" {
+            writeln!(
+                stderr,
+                "rkn: index published, but acknowledgement failed: {error}"
+            )
+        } else {
+            writeln!(stderr, "rkn: index status output failed: {error}")
+        };
+        return Ok(ExitCode::from(5));
+    }
+    Ok(ExitCode::from(code))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn index_command(_action: &OsStr, _root: &Path, _target: &Path) -> Result<ExitCode, Error> {
+    Err(Error::Invalid(
+        "index commands are available on macOS arm64",
+    ))
 }
 
 fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {

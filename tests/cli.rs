@@ -1,4 +1,9 @@
 mod common;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "cli/index.rs"]
+mod index;
+#[path = "cli/index_isolation.rs"]
+mod index_isolation;
 #[path = "cli/search.rs"]
 mod search;
 
