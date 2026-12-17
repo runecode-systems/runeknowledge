@@ -9,10 +9,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod backlinks;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod index;
 mod resolve;
 mod search;
+pub use backlinks::{Backlink, BacklinkResults, backlinks};
 pub use resolve::{Resolution, resolve};
 pub use search::{SearchHit, SearchResults, search};
 
@@ -127,6 +129,15 @@ impl Notebook {
         target: &Path,
         remaining: Option<&mut usize>,
     ) -> Result<(Metadata, Vec<u8>), Error> {
+        self.snapshot_with_limit(target, remaining, INDEX_INPUT_LIMIT)
+    }
+
+    fn snapshot_with_limit(
+        &self,
+        target: &Path,
+        remaining: Option<&mut usize>,
+        limit_error: &'static str,
+    ) -> Result<(Metadata, Vec<u8>), Error> {
         self.check_parent(target)?;
         let before = regular_metadata(target)?;
         let mut file = File::open(target)?;
@@ -140,11 +151,10 @@ impl Notebook {
         let bounded = remaining.is_some();
         if let Some(remaining) = remaining {
             // Reserve the read allowance even if a partial read fails.
-            let size =
-                usize::try_from(opened.len()).map_err(|_| Error::Invalid(INDEX_INPUT_LIMIT))?;
+            let size = usize::try_from(opened.len()).map_err(|_| Error::Invalid(limit_error))?;
             *remaining = remaining
                 .checked_sub(size)
-                .ok_or(Error::Invalid(INDEX_INPUT_LIMIT))?;
+                .ok_or(Error::Invalid(limit_error))?;
             file.take(opened.len()).read_to_end(&mut bytes)?;
         } else {
             file.read_to_end(&mut bytes)?;

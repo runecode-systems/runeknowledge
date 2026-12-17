@@ -90,7 +90,7 @@ impl SearchResults {
     }
 }
 
-fn unsafe_for_output(c: char) -> bool {
+pub(crate) fn unsafe_for_output(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
 }
