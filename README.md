@@ -29,8 +29,9 @@ RuneKnowledge is in early development. There is no public release yet.
 
 The experimental `rkn` CLI is a developer preview you can try from a source
 checkout. It lists and reads UTF-8 Markdown throughout an existing Notebook
-directory, resolves experimental note IDs, searches Markdown source for literal
-phrases, and supports byte-range edits to direct Markdown children. The full
+directory, resolves experimental note IDs, finds backlinks in a subset of
+Markdown, searches Markdown source for literal phrases, and supports byte-range
+edits to direct Markdown children. The full
 v0.1 headless CLI is planned.
 
 Build with `cargo build --offline --locked --bin rkn` using Rust 1.97.1.
@@ -114,6 +115,58 @@ ignored for ID matching.
 | 2 | Invalid arguments, invalid ID, or unsafe root |
 | 4 | Root identity changed during inspection |
 | 5 | Fatal filesystem or output error |
+
+### Inspect relative Markdown backlinks
+
+`rkn backlinks ROOT NOTE_ID` inspects one Notebook read-only. It first requires
+a complete scan and a unique ID under the same frontmatter rules as `resolve`.
+It then finds supported links whose relative path resolves to that note's
+current scanned path. Moving a target leaves its old links unresolved until
+their source paths are edited. The command derives results from live notes on
+each run.
+
+```sh
+notebook="$(pwd -P)/examples"
+target/debug/rkn backlinks "$notebook" n42
+# Projects/Atlas/Decisions.md    5
+```
+
+Each row has the source Notebook-relative path and one-based line number
+separated by a tab. Multiple links on a line yield one row. Rows are sorted
+by UTF-8 path bytes and then by line number. LF and CRLF are supported, and
+line numbers include frontmatter.
+
+The experimental recognizer supports single-line inline links of the form
+`[label](path.md)` in simple, unindented top-level prose paragraphs. Labels
+can contain Markdown punctuation escapes. Destinations can use balanced
+parentheses, punctuation escapes, angle brackets for spaces, literal Unicode,
+and UTF-8 percent encoding. A fragment is ignored when matching the note.
+Raw `.` and `..` segments normalize within the Notebook. Use `%23` for a
+literal hash in a filename. Paths compare exactly, including case and Unicode
+spelling. Absolute and external URLs, query strings, root escapes, malformed
+percent escapes, encoded separators or dot segments, and unsafe characters
+are ineligible. Destinations never trigger filesystem reads.
+
+The supported subset omits images, inline code, fenced and indented code,
+escaped link examples, titles, reference links, nested labels, multiline
+links, and HTML. The recognizer skips paragraphs with unsupported or ambiguous
+syntax, including lists, quotes, headings, and paragraphs with indented lines.
+A potential HTML block, ambiguous indented fence after a container, or invalid
+backtick fence opener can end extraction for the rest of that note. This is a
+bounded Markdown subset. Empty output covers only this subset.
+
+The scan allows up to 16 MiB of traversed relative path bytes and Markdown
+contents. Link destinations over 2,048 source bytes are outside the supported
+subset. The command reports at most 50 backlink lines.
+
+| Exit | Stdout | Meaning |
+| --- | --- | --- |
+| 0 | Rows or empty | Complete result for the subset. Empty results have a distinct diagnostic on stderr. |
+| 1 | Empty | ID missing or duplicated, or scan incomplete. Details are on stderr. |
+| 1 | First 50 rows | Truncation reported on stderr. |
+| 2 | Empty | Invalid arguments, invalid ID, or unsafe root. |
+| 4 | Empty | Root identity changed during inspection. |
+| 5 | Empty where possible | Fatal filesystem or output error. |
 
 ### Search a Notebook
 

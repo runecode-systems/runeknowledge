@@ -1,3 +1,5 @@
+#[path = "cli/backlinks.rs"]
+mod backlinks;
 mod common;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "cli/index.rs"]

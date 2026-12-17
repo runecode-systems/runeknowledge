@@ -1,5 +1,6 @@
 use runeknowledge::{
-    Error, ListDiagnostic, Resolution, SearchResults, list, read, resolve, search, splice,
+    Error, ListDiagnostic, Resolution, SearchResults, backlinks, list, read, resolve, search,
+    splice,
 };
 use std::ffi::OsStr;
 use std::fs::File;
@@ -46,6 +47,9 @@ fn run() -> Result<ExitCode, Error> {
             }
         }
         [command, root, id] if command == "resolve" => return resolve_command(Path::new(root), id),
+        [command, root, id] if command == "backlinks" => {
+            return backlinks_command(Path::new(root), id);
+        }
         [command, root, phrase] if command == "search" => {
             return search_command(Path::new(root), phrase);
         }
@@ -79,7 +83,7 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn backlinks ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
             ));
         }
     }
@@ -169,13 +173,45 @@ fn index_search_command(root: &Path, target: &Path, _phrase: &OsStr) -> Result<E
 }
 
 fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
-    let resolution = resolve(root, id)?;
-    if let Resolution::Found(path) = resolution {
+    write_resolution(resolve(root, id)?, id, |path| {
         let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
         stdout.write_all(format!("{path}\n").as_bytes())?;
-        return Ok(ExitCode::SUCCESS);
-    }
+        Ok(ExitCode::SUCCESS)
+    })
+}
 
+fn backlinks_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
+    write_resolution(backlinks(root, id)?, id, |results| {
+        if results.hits.is_empty() {
+            let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+            writeln!(stderr, "rkn: no backlinks in the supported Markdown subset")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let mut stdout = io::BufWriter::new(File::from(io::stdout().as_fd().try_clone_to_owned()?));
+        for hit in &results.hits {
+            writeln!(stdout, "{}\t{}", hit.path, hit.line)?;
+        }
+        stdout.flush()?;
+        if results.truncated {
+            let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+            writeln!(
+                stderr,
+                "rkn: results truncated to {} backlink lines",
+                results.hits.len()
+            )?;
+        }
+        Ok(ExitCode::from(u8::from(results.truncated)))
+    })
+}
+
+fn write_resolution<T>(
+    resolution: Resolution<T>,
+    id: &OsStr,
+    found: impl FnOnce(T) -> Result<ExitCode, Error>,
+) -> Result<ExitCode, Error> {
+    if let Resolution::Found(value) = resolution {
+        return found(value);
+    }
     let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
     match resolution {
         Resolution::Missing => writeln!(stderr, "rkn: note ID {id:?} was not found")?,

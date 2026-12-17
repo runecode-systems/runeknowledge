@@ -74,6 +74,13 @@ Saved views keep the declarative query and presentation separately. Render table
 
 ## Typed relationships Q2
 
+The experimental [`rkn backlinks ROOT NOTE_ID`](../../README.md#inspect-relative-markdown-backlinks)
+command lists source paths and line numbers for a bounded subset of relative
+Markdown links in one local Notebook. It resolves the target ID during a
+complete, read-only scan and matches links against the target's current path.
+Moving a note can leave its incoming paths unresolved. The portable, source-owned
+stable relationship representation and authorized graph traversal remain planned.
+
 Start with references, depends_on, implements, supersedes, contradicts, derived_from, explains, requires_update, validated_by and related_to. Document direction and inverse display labels. Keep author assertions distinct from generated suggestions. Ignore unreviewed inferred edges in authoritative traversal by default.
 
 ```text
