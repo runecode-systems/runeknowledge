@@ -103,6 +103,10 @@ reuse, and unsupported rendering. This is limited F1 evidence. Full Stage 1
 acceptance and a durable reference format remain open.
 [Reproduction](../manual-tests/links.md#try-the-experimental-stable-link-rename-proof)
 
+The [fresh-copy Notebook smoke test](../manual-tests/portable-notebook.md)
+adds limited F1 evidence for byte-preserved Markdown, SVG and WAV, stable note
+IDs, relative backlinks, and independent index rebuilds on macOS arm64.
+
 ### Stage 2 Desktop
 
 - **Deliverable** · Tauri editor, tabs and split panes, backlinks, scoped search, Markdown round-trip and external changes. Qualify Linux/macOS first.

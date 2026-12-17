@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100" width="160" height="100">
+  <title>Lantern on a hilltop lookout</title>
+  <rect width="160" height="100" fill="#fff8e7"/>
+  <path d="M 8,88 Q 80,24 152,88" fill="none" stroke="#315b4b" stroke-width="4"/>
+  <path d="M 72,54 V 36 H 88 V 54 Z M 70,36 L 80,26 L 90,36 Z"
+        fill="#ffc857" stroke="#473b29" stroke-width="3"/>
+</svg>
