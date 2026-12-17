@@ -8,3 +8,6 @@ license = "Apache-2.0"
 [[bin]]
 name = "rkn"
 path = "src/main.rs"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+rusqlite = { version = "=0.41.0", default-features = false, features = ["bundled", "limits", "serialize"] }
