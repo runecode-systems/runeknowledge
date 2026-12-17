@@ -4,6 +4,7 @@ use crate::{Error, Notebook, Resolution};
 use std::ffi::OsStr;
 use std::path::Path;
 
+pub(super) mod experimental;
 mod markdown;
 
 const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;

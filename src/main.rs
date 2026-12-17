@@ -1,6 +1,6 @@
 use runeknowledge::{
-    Error, ListDiagnostic, Resolution, SearchResults, backlinks, list, read, resolve, search,
-    splice,
+    Error, ListDiagnostic, Resolution, SearchResults, backlinks, experimental_stable_link, list,
+    read, resolve, search, splice,
 };
 use std::ffi::OsStr;
 use std::fs::File;
@@ -49,6 +49,18 @@ fn run() -> Result<ExitCode, Error> {
         [command, root, id] if command == "resolve" => return resolve_command(Path::new(root), id),
         [command, root, id] if command == "backlinks" => {
             return backlinks_command(Path::new(root), id);
+        }
+        [command, root] if command == "experimental-stable-link" => {
+            match experimental_stable_link(Path::new(root)) {
+                Ok(preview) => {
+                    let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+                    stdout.write_all(preview.as_bytes())?;
+                }
+                Err(error) => {
+                    writeln!(io::stderr().lock(), "rkn: stable link unavailable: {error}")?;
+                    return Ok(ExitCode::from(1));
+                }
+            }
         }
         [command, root, phrase] if command == "search" => {
             return search_command(Path::new(root), phrase);

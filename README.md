@@ -168,6 +168,57 @@ subset. The command reports at most 50 backlink lines.
 | 4 | Empty | Root identity changed during inspection. |
 | 5 | Empty where possible | Fatal filesystem or output error. |
 
+### Try the experimental stable-link rename proof
+
+Run this from the checkout with the pinned Rust tools and the existing offline
+Cargo inputs. The two fixture notes use `.md.fixture` in the checkout so the
+original `examples/` Notebook still lists its four notes.
+
+```sh
+(
+  set -eu
+  cargo build --locked --offline --bin rkn
+  scratch=$(mktemp -d /private/tmp/rkn-stable-link.XXXXXX)
+  trap 'rm -rf -- "$scratch"' EXIT
+  fixture=examples/stable-link-rename
+  cp "$fixture/Source.md.fixture" "$scratch/Source.md"
+  cp "$fixture/Draft.md.fixture" "$scratch/Draft.md"
+  cp "$fixture/experimental-link.txt" "$scratch/"
+  target/debug/rkn experimental-stable-link "$scratch"
+  mkdir "$scratch/Archive"
+  mv "$scratch/Draft.md" "$scratch/Archive/Final decision.md"
+  target/debug/rkn experimental-stable-link "$scratch"
+  cmp "$fixture/Source.md.fixture" "$scratch/Source.md"
+  cmp "$fixture/experimental-link.txt" "$scratch/experimental-link.txt"
+)
+```
+
+The two invocations print these tab-separated rows.
+
+```text
+stable backlink	Source.md	5	Draft.md
+repair preview	current	Draft.md
+stable backlink	Source.md	5	Archive/Final decision.md
+repair preview	Draft.md	Archive/Final%20decision.md
+```
+
+The source-owned fixture record pairs the source ID and its unique exact link
+label with the target ID and last-known Notebook-relative path. Each invocation
+reads the record and inspects note identities from disk, then checks the one
+standalone link in the source using the existing Markdown subset. The source
+continues to contain the ordinary link `[Atlas decision](Draft.md)`. After
+the move, its destination is stale in an ordinary Markdown viewer. The
+prototype reports the exact replacement destination for a human to review.
+
+Use this command on a quiescent, disposable local Notebook. It needs no index,
+reads only the target's identity header and has no write operation. Missing or
+duplicate identities, incomplete identity inspection, a changed or ambiguous
+anchor, a reused old path and unsafe targets produce an unavailable result.
+The preview supports standalone links with plain labels and ASCII path
+components that round-trip through the existing parser, including spaces
+rendered as `%20`. Other cases are unavailable. The record is a fixture for
+this experiment. `rkn backlinks` continues to match ordinary relative paths.
+
 ### Search a Notebook
 
 Use `rkn search <notebook> <phrase>` to find a literal phrase in one Notebook.
