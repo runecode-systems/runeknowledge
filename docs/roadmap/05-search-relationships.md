@@ -74,7 +74,7 @@ Saved views keep the declarative query and presentation separately. Render table
 
 ## Typed relationships Q2
 
-The experimental [`rkn backlinks ROOT NOTE_ID`](../../README.md#inspect-relative-markdown-backlinks)
+The experimental [`rkn backlinks ROOT NOTE_ID`](../cli/links.md#inspect-relative-markdown-backlinks)
 command lists source paths and line numbers for a bounded subset of relative
 Markdown links in one local Notebook. It resolves the target ID during a
 complete, read-only scan and matches links against the target's current path.
