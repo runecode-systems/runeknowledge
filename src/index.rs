@@ -2,7 +2,8 @@
 
 use crate::{
     DirectoryLock, Error, INDEX_INPUT_LIMIT, ListDiagnostic, Notebook, SaveStep, SearchResults,
-    Staged, directory_metadata, rename_error, same_identity, search::validate_phrase,
+    Staged, directory_metadata, rename_error, same_generation, same_identity,
+    search::validate_phrase,
 };
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, c_char, c_int, c_uint};
@@ -197,15 +198,6 @@ fn metadata(path: &Path) -> io::Result<Option<Metadata>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn same_generation(before: &Metadata, after: &Metadata) -> bool {
-    same_identity(before, after)
-        && before.nlink() == after.nlink()
-        && before.mode() == after.mode()
-        && before.len() == after.len()
-        && (before.ctime(), before.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
-        && (before.mtime(), before.mtime_nsec()) == (after.mtime(), after.mtime_nsec())
 }
 
 fn read_image(path: &Path, before: &Metadata) -> Result<(File, Vec<u8>), IndexError> {

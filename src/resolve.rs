@@ -3,6 +3,8 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
+pub(super) mod collection;
+
 const MAX_ID_BYTES: usize = 128;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 

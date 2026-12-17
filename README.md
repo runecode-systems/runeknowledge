@@ -219,6 +219,65 @@ components that round-trip through the existing parser, including spaces
 rendered as `%20`. Other cases are unavailable. The record is a fixture for
 this experiment. `rkn backlinks` continues to match ordinary relative paths.
 
+### Try collection-scoped resolution
+
+Build `rkn` as above on macOS arm64 or 64-bit Linux x86-64 or arm64 with
+`openat2` available, then run this from the checkout. Both fictional
+collections contain a note with ID `n42`. The smoke test checks that removing
+the Fen note leaves Fen resolution unavailable while Harbor still resolves.
+
+```sh
+(
+  set -eu
+  case "$(uname -s)" in
+    Darwin) scratch=$(mktemp -d /private/tmp/rkn-collection.XXXXXX) ;;
+    *) scratch=$(mktemp -d /tmp/rkn-collection.XXXXXX) ;;
+  esac
+  trap 'rm -rf -- "$scratch"' EXIT
+  cp -R examples/collection-scoped-resolve/. "$scratch"
+  mv "$scratch/fen/Field notes.md.fixture" "$scratch/fen/Field notes.md"
+  mv "$scratch/harbor/Tide log.md.fixture" "$scratch/harbor/Tide log.md"
+  target/debug/rkn experimental-resolve "$scratch/fen" "$scratch/harbor" fen n42
+  mv "$scratch/fen/Field notes.md" "$scratch/fen/Revised field notes.md"
+  target/debug/rkn experimental-resolve "$scratch/fen" "$scratch/harbor" fen n42
+  rm -- "$scratch/fen/Revised field notes.md"
+  if target/debug/rkn experimental-resolve "$scratch/fen" "$scratch/harbor" fen n42 \
+      >"$scratch/missing.out" 2>"$scratch/missing.err"; then
+    exit 1
+  fi
+  test ! -s "$scratch/missing.out"
+  grep -Fxq 'rkn: collection-scoped resolution unavailable: missing note ID' "$scratch/missing.err"
+  target/debug/rkn experimental-resolve "$scratch/fen" "$scratch/harbor" harbor n42
+)
+```
+
+```text
+Field notes.md
+Revised field notes.md
+Tide log.md
+```
+
+Use distinct, nonoverlapping absolute roots on a quiescent local filesystem.
+Each `experimental-collection.txt` fixture holds a single ID of at most 128
+ASCII letters, digits, underscores or hyphens, starting with a letter or digit
+and ending with a newline. The resolver reads both identity records and scans
+Markdown only in the selected root. Missing or ambiguous IDs and incomplete
+or stale inspection leave stdout empty. Each invocation uses fresh disk state
+and leaves the files in place.
+
+On Linux, the resolver uses `openat2` to reject nested mounts, including
+same-device bind mounts of directories and individual files. On macOS, it
+compares each entry's device and opaque filesystem ID with its root and
+rejects descendant directories flagged as mountpoints or mount triggers.
+Both implementations check the identity records before reading them and
+reject a directory matching the nonselected root's device and inode before
+descending. Other targets report the command unavailable. These checks are
+for quiescent local fixtures with stable mounts. macOS filesystem IDs can
+match across aliases, and isolation from concurrent changes or mount
+administrators is outside the experiment. Durable initialization,
+cross-collection links and recovery also remain outside this Stage 1 and F1
+experiment.
+
 ### Search a Notebook
 
 Use `rkn search <notebook> <phrase>` to find a literal phrase in one Notebook.

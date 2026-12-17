@@ -17,6 +17,8 @@ mod search;
 #[doc(hidden)]
 pub use backlinks::experimental::experimental_stable_link;
 pub use backlinks::{Backlink, BacklinkResults, backlinks};
+#[doc(hidden)]
+pub use resolve::collection::experimental_resolve;
 pub use resolve::{Resolution, resolve};
 pub use search::{SearchHit, SearchResults, search};
 
@@ -316,6 +318,15 @@ fn check_target(metadata: &Metadata) -> Result<(), Error> {
 
 fn same_identity(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+fn same_generation(before: &Metadata, after: &Metadata) -> bool {
+    same_identity(before, after)
+        && before.nlink() == after.nlink()
+        && before.mode() == after.mode()
+        && before.len() == after.len()
+        && (before.ctime(), before.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
+        && (before.mtime(), before.mtime_nsec()) == (after.mtime(), after.mtime_nsec())
 }
 
 fn direct_markdown_name(name: &OsStr) -> Result<&Path, Error> {
