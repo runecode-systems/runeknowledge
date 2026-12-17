@@ -29,6 +29,10 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, Error> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [flag] if flag == "--version" => {
+            let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+            writeln!(stdout, "rkn {}", env!("CARGO_PKG_VERSION"))?;
+        }
         [command, root] if command == "list" => {
             let listing = list(Path::new(root))?;
             // Standard streams can suppress bad-descriptor errors. Use the
@@ -98,7 +102,7 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn experimental-resolve ROOT_A ROOT_B COLLECTION_ID NOTE_ID | rkn backlinks ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
+                "usage: rkn --version | rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn experimental-resolve ROOT_A ROOT_B COLLECTION_ID NOTE_ID | rkn backlinks ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
             ));
         }
     }

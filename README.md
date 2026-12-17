@@ -16,8 +16,9 @@ RuneKnowledge is in early development. There is no public release yet.
 
 ## Experimental CLI (from source)
 
-The `rkn` developer preview works with existing Markdown directories. The full
-v0.1 headless CLI is planned.
+The `rkn` v0.0.1 developer preview works with existing Markdown directories.
+See the [source preview notes](docs/releases/v0.0.1.md). The full v0.1 headless
+CLI is planned.
 
 Use Rust and Cargo 1.97.1 with the locked dependencies available offline.
 On macOS arm64, the build also needs a local C compiler. See

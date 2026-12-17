@@ -11,6 +11,7 @@ Run each shell block from the repository root. The checks use fictional
 or caches they change. Each block with scratch files cleans up when it exits.
 
 - [Notebook inspection and byte-range editing](notebook.md)
+- [Fedora source build and read-only CLI smoke check](fedora-cli-preview.md)
 - [Note ID lookup, relative backlinks, and stable-link rename](links.md)
 - [Fresh-copy Notebook portability](portable-notebook.md)
 - [Collection-scoped resolution](collection-resolution.md)
