@@ -101,7 +101,7 @@ source bytes, reopen without an index, missing and duplicate IDs, incomplete
 identity inspection, detached or ambiguous anchors, unsafe targets, old-path
 reuse, and unsupported rendering. This is limited F1 evidence. Full Stage 1
 acceptance and a durable reference format remain open.
-[Reproduction](../../README.md#try-the-experimental-stable-link-rename-proof)
+[Reproduction](../manual-tests/links.md#try-the-experimental-stable-link-rename-proof)
 
 ### Stage 2 Desktop
 

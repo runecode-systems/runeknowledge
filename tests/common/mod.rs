@@ -11,8 +11,12 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        Self::under(&temp)
+    }
+
+    pub fn under(temp: &Path) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let scratch = loop {
             let unique = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = temp.join(format!("rk-test-{}-{unique}", std::process::id()));

@@ -69,7 +69,7 @@ For v0.1, load the synthetic corpus into SQLite and verify identity, ordering, p
 Verified four opt-in tests on macOS 26.6.2 (arm64) with Rust 1.97.1 and
 `/usr/bin/sqlite3` 3.51.0. The tests reuse the four Markdown examples from
 `dcee35d` and the CLI's synthetic literal search fixture.
-[Reproduction command](../../README.md#optional-sqlite-rebuild-proof)
+[Reproduction command](../manual-tests/search.md#optional-sqlite-rebuild-proof)
 
 Each test starts in a private scratch directory. The proof uses the existing
 Notebook traversal and builds a fresh sibling database in one transaction.
@@ -111,7 +111,7 @@ compare an exact-byte manifest, and verification checks the stored FTS rows
 and inverted index. Qualification covered rejected foreign and malformed
 images, observed races, no-clobber publication and process kills before and
 after rename. The index remains separate from literal search. Linux and
-power-loss qualification remain open. [Command contract](../../README.md#rebuild-and-verify-an-external-index)
+power-loss qualification remain open. [Command contract](../cli/search.md#rebuild-and-verify-an-external-index)
 
 ### P4 Original files and recognition
 

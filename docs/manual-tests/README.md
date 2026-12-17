@@ -1,0 +1,19 @@
+# Manual tests
+
+From the repository root, build with the [local prerequisites](../../CONTRIBUTING.md#local-prerequisites).
+
+```sh
+cargo build --locked --offline --bin rkn
+```
+
+Run each shell block from the repository root. The checks use fictional
+[repo fixtures](../../examples/) and create disposable directories for notes
+or caches they change. Each block with scratch files cleans up when it exits.
+
+- [Notebook inspection and byte-range editing](notebook.md)
+- [Note ID lookup, relative backlinks, and stable-link rename](links.md)
+- [Collection-scoped resolution](collection-resolution.md)
+- [Live search, index snapshots, and the optional SQLite proof](search.md)
+
+See [CLI usage](../cli/README.md) for output contracts, exit codes, and
+platform limitations.

@@ -1,6 +1,6 @@
 use runeknowledge::{
-    Error, ListDiagnostic, Resolution, SearchResults, backlinks, experimental_stable_link, list,
-    read, resolve, search, splice,
+    Error, ListDiagnostic, Resolution, SearchResults, backlinks, experimental_resolve,
+    experimental_stable_link, list, read, resolve, search, splice,
 };
 use std::ffi::OsStr;
 use std::fs::File;
@@ -47,6 +47,9 @@ fn run() -> Result<ExitCode, Error> {
             }
         }
         [command, root, id] if command == "resolve" => return resolve_command(Path::new(root), id),
+        [command, a, b, collection, id] if command == "experimental-resolve" => {
+            return experimental_resolve_command(Path::new(a), Path::new(b), collection, id);
+        }
         [command, root, id] if command == "backlinks" => {
             return backlinks_command(Path::new(root), id);
         }
@@ -95,7 +98,7 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn backlinks ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn experimental-resolve ROOT_A ROOT_B COLLECTION_ID NOTE_ID | rkn backlinks ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
             ));
         }
     }
@@ -185,11 +188,36 @@ fn index_search_command(root: &Path, target: &Path, _phrase: &OsStr) -> Result<E
 }
 
 fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
-    write_resolution(resolve(root, id)?, id, |path| {
-        let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-        stdout.write_all(format!("{path}\n").as_bytes())?;
-        Ok(ExitCode::SUCCESS)
-    })
+    write_resolution(resolve(root, id)?, id, write_resolved_path)
+}
+
+fn write_resolved_path(path: String) -> Result<ExitCode, Error> {
+    let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    writeln!(stdout, "{path}")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn experimental_resolve_command(
+    a: &Path,
+    b: &Path,
+    collection: &OsStr,
+    id: &OsStr,
+) -> Result<ExitCode, Error> {
+    let (reason, code) = match experimental_resolve(a, b, collection, id) {
+        Ok(Resolution::Found(path)) => return write_resolved_path(path),
+        Ok(Resolution::Missing) => ("missing note ID", 1),
+        Ok(Resolution::Duplicate(_)) => ("duplicate note ID", 1),
+        Ok(Resolution::Incomplete(_)) => ("incomplete Notebook inspection", 1),
+        Err(Error::Invalid(reason)) => (reason, 2),
+        Err(Error::Stale) => ("stale snapshot or changed path", 4),
+        Err(_) => ("filesystem inspection failed", 5),
+    };
+    let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+    writeln!(
+        stderr,
+        "rkn: collection-scoped resolution unavailable: {reason}"
+    )?;
+    Ok(ExitCode::from(code))
 }
 
 fn backlinks_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {

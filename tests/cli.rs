@@ -1,5 +1,7 @@
 #[path = "cli/backlinks.rs"]
 mod backlinks;
+#[path = "cli/collection_resolve.rs"]
+mod collection_resolve;
 mod common;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "cli/index.rs"]
