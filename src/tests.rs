@@ -4,6 +4,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+mod single_note_recovery;
+
 const OLD: &[u8] = b"old";
 const NEW: &[u8] = b"new";
 
@@ -196,16 +198,24 @@ fn child_pauses_at_save_barrier() {
     } else {
         SaveStep::Rename
     };
+    if std::env::var_os("RK_TEST_RECOVERY_PROOF").is_some() {
+        single_note_recovery::pause_at_barrier(&scratch, barrier);
+        return;
+    }
     splice_with(&scratch.join("notebook"), name(), 0..3, OLD, NEW, |step| {
-        if step == barrier {
-            File::create(scratch.join("ready"))?;
-            loop {
-                std::thread::park();
-            }
-        }
-        Ok(())
+        pause_if_ready(&scratch, step, barrier)
     })
     .unwrap();
+}
+
+fn pause_if_ready(scratch: &Path, step: SaveStep, barrier: SaveStep) -> io::Result<()> {
+    if step == barrier {
+        File::create(scratch.join("ready"))?;
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
 }
 
 struct Worker(Child);
@@ -219,8 +229,7 @@ impl Drop for Worker {
     }
 }
 
-fn kill_at_barrier(after: bool) {
-    let fixture = fixture();
+fn kill_worker(scratch: &Path, after: bool, recovery: bool, locked: impl FnOnce()) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -228,13 +237,17 @@ fn kill_at_barrier(after: bool) {
             "--exact",
             "tests::child_pauses_at_save_barrier",
         ])
-        .env("RK_TEST_BARRIER_DIRECTORY", fixture.scratch())
-        .env_remove("RK_TEST_AFTER_RENAME");
+        .env("RK_TEST_BARRIER_DIRECTORY", scratch)
+        .env_remove("RK_TEST_AFTER_RENAME")
+        .env_remove("RK_TEST_RECOVERY_PROOF");
     if after {
         command.env("RK_TEST_AFTER_RENAME", "1");
     }
+    if recovery {
+        command.env("RK_TEST_RECOVERY_PROOF", "1");
+    }
     let mut child = Worker(command.spawn().unwrap());
-    let ready = fixture.scratch().join("ready");
+    let ready = scratch.join("ready");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready.exists() {
         assert!(
@@ -244,12 +257,19 @@ fn kill_at_barrier(after: bool) {
         assert!(Instant::now() < deadline, "child did not reach the barrier");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(matches!(
-        splice(&fixture.root, name(), 0..3, OLD, NEW),
-        Err(Error::Busy)
-    ));
+    locked();
     child.0.kill().unwrap();
     assert_eq!(child.0.wait().unwrap().signal(), Some(9));
+}
+
+fn kill_at_barrier(after: bool) {
+    let fixture = fixture();
+    kill_worker(fixture.scratch(), after, false, || {
+        assert!(matches!(
+            splice(&fixture.root, name(), 0..3, OLD, NEW),
+            Err(Error::Busy)
+        ));
+    });
 
     let expected = if after { NEW } else { OLD };
     let entries = if after { 1 } else { 2 };
