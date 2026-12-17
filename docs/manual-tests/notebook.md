@@ -22,6 +22,49 @@ Projects/Atlas/種.md'
 )
 ```
 
+## Decode the example note as JSON
+
+Use Python 3's standard library to check the decoded response against plain
+read and the original file. Verify structured errors for a missing note and
+an attempted path traversal.
+
+~~~sh
+python3 - <<'PY'
+import json
+import subprocess
+from pathlib import Path
+
+root = Path("examples").resolve()
+path = "Projects/Atlas/Meeting notes.md"
+
+def read(note, *flags):
+    return subprocess.run(
+        ["target/debug/rkn", "read", root, note, *flags], capture_output=True
+    )
+
+plain = read(path)
+response = read(path, "--json")
+assert plain.returncode == response.returncode == 0
+assert plain.stderr == response.stderr == b""
+assert json.loads(response.stdout.decode("utf-8")) == {
+    "schema": 1, "ok": True, "path": path,
+    "content": plain.stdout.decode("utf-8"),
+}
+assert plain.stdout == (root / path).read_bytes()
+
+for note, status, code in [
+    ("missing.md", 5, "unavailable"),
+    ("../missing.md", 2, "invalid_input"),
+]:
+    response = read(note, "--json")
+    assert response.returncode == read(note).returncode == status
+    assert response.stderr == b""
+    assert json.loads(response.stdout.decode("utf-8")) == {
+        "schema": 1, "ok": False, "error": {"code": code},
+    }
+PY
+~~~
+
 ## Splice a disposable note
 
 Send the seven original bytes followed immediately by the replacement. The

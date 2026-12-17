@@ -1,3 +1,6 @@
+#[path = "cli/read_json.rs"]
+mod read_json;
+
 use runeknowledge::{
     Error, ListDiagnostic, Resolution, SearchResults, backlinks, experimental_resolve,
     experimental_stable_link, list, read, resolve, search, splice,
@@ -83,6 +86,9 @@ fn run() -> Result<ExitCode, Error> {
             let mut stdout = io::stdout().lock();
             stdout.write_all(&bytes)?;
             stdout.flush()?;
+        }
+        [command, root, name, flag] if command == "read" && flag == "--json" => {
+            return Ok(read_json::command(Path::new(root), name));
         }
         [command, root, name, start, end, base_len] if command == "splice" => {
             let range = number(start)?..number(end)?;

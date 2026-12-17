@@ -63,3 +63,42 @@ An outside editor can race the final rename.
 Replacement changes the inode and can drop ACLs and extended attributes.
 The process-kill checks cover complete old and new files, while actual
 power-loss behavior depends on the filesystem and storage.
+
+## Read one note as JSON
+
+Use the opt-in form `rkn read ROOT PATH.md --json`. It uses the same
+Notebook and Markdown checks as plain read. JSON mode requires a UTF-8
+requested path, including for direct-child notes.
+
+With working stdout, the command emits one UTF-8 JSON object followed by a
+newline. On exit 0 the response has this shape.
+
+~~~json
+{"schema":1,"ok":true,"path":"Projects/Atlas/Meeting notes.md","content":"# Meeting notes\n"}
+~~~
+
+The example content is illustrative. The decoded `content` encodes back to
+the exact bytes returned by plain read, including BOMs, line endings and any
+final newline. The `path` echoes the requested Notebook-relative path.
+This single-note G1 slice omits revision tokens, identity and source
+attribution. The echoed path carries no guarantee of stable identity or
+freshness after the read.
+
+A missing note, for example, produces this response.
+
+~~~json
+{"schema":1,"ok":false,"error":{"code":"unavailable"}}
+~~~
+
+| Exit | Error code | Meaning |
+| --- | --- | --- |
+| 2 | `invalid_input` | Invalid path or content, or unsafe root or target |
+| 3 | `unavailable` | Notebook busy |
+| 4 | `stale` | The engine detected a changed path or snapshot |
+| 5 | `unavailable` | Root or note missing, or permission denied |
+| 5 | `io_error` | Other read I/O failure |
+
+Read failures use fixed codes and leave stderr empty. A stdout failure
+exits 5 with a fixed stderr diagnostic. In that case stdout may be
+incomplete. Invocations outside the documented argument forms use the
+ordinary CLI usage error.
