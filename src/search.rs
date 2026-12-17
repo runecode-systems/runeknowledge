@@ -120,6 +120,9 @@ fn excerpt(line: &str, matched: Range<usize>) -> String {
 }
 
 #[cfg(test)]
+mod index_proof;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
