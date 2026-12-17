@@ -1,5 +1,8 @@
 use super::{Binding, IndexError, MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, Snapshot, terminal_safe_path};
-use crate::{Error, relative_path};
+use crate::{
+    Error, SearchHit, SearchResults, relative_path,
+    search::{MAX_HITS, excerpt},
+};
 use rusqlite::{
     Connection, MAIN_DB, OpenFlags, config::DbConfig, limits::Limit, params, types::ValueRef,
 };
@@ -108,6 +111,44 @@ fn encode(notes: &Snapshot, binding: &Binding) -> rusqlite::Result<Vec<u8>> {
 }
 
 pub(super) fn decode(bytes: &[u8], binding: &Binding) -> rusqlite::Result<Snapshot> {
+    validated_connection(bytes, binding).map(|(_, notes)| notes)
+}
+
+pub(super) fn search(
+    bytes: &[u8],
+    binding: &Binding,
+    phrase: &str,
+) -> rusqlite::Result<SearchResults> {
+    let (db, _) = validated_connection(bytes, binding)?;
+    let phrase = format!("\"{}\"", phrase.replace('"', "\"\""));
+    let mut query = db.prepare(
+        "SELECT path, line_no, snippet(search_lines, 2, '', '', '…', 16)
+         FROM search_lines WHERE search_lines MATCH ?1 ORDER BY rowid LIMIT ?2",
+    )?;
+    let mut rows = query.query(params![phrase, (MAX_HITS + 1) as i64])?;
+    let mut results = SearchResults::default();
+    while let Some(row) = rows.next()? {
+        if results.hits.len() == MAX_HITS {
+            results.truncated = true;
+            break;
+        }
+        let snippet = row
+            .get_ref(2)?
+            .as_str()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        results.hits.push(SearchHit {
+            path: row.get(0)?,
+            line: row.get::<_, u32>(1)? as usize,
+            excerpt: excerpt(snippet, 0..0),
+        });
+    }
+    Ok(results)
+}
+
+fn validated_connection(
+    bytes: &[u8],
+    binding: &Binding,
+) -> rusqlite::Result<(Connection, Snapshot)> {
     // The format fixes UTF-8, ordinary rollback-mode headers and 4 KiB pages.
     // Validate the envelope before passing external bytes to SQLite.
     require(
@@ -150,7 +191,7 @@ pub(super) fn decode(bytes: &[u8], binding: &Binding) -> rusqlite::Result<Snapsh
     })?)?;
     let notes = read_manifest(&db)?;
     check_lines(&db, &notes)?;
-    Ok(notes)
+    Ok((db, notes))
 }
 
 fn same_rows(

@@ -1,11 +1,11 @@
 //! Disposable SQLite indexes in trusted, stable local directories on macOS arm64.
 
 use crate::{
-    DirectoryLock, Error, INDEX_INPUT_LIMIT, ListDiagnostic, Notebook, SaveStep, Staged,
-    directory_metadata, rename_error, same_identity,
+    DirectoryLock, Error, INDEX_INPUT_LIMIT, ListDiagnostic, Notebook, SaveStep, SearchResults,
+    Staged, directory_metadata, rename_error, same_identity, search::validate_phrase,
 };
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_char, c_int, c_uint};
+use std::ffi::{CString, OsStr, c_char, c_int, c_uint};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -138,6 +138,23 @@ impl<'a> Cache<'a> {
             (Some(before), Some(after)) if same_generation(before, &after) => Ok(()),
             _ => Err(Error::Stale.into()),
         }
+    }
+
+    fn read<T>(
+        &self,
+        notebook: &Notebook,
+        read: impl FnOnce(&[u8], &Binding) -> rusqlite::Result<T>,
+    ) -> Result<(File, Metadata, T), IndexError> {
+        let binding = binding(notebook)?;
+        let Some(before) = self.generation()? else {
+            self.recheck_generation(None, notebook)?;
+            return Err(IndexError::Unusable);
+        };
+        let (file, bytes) = read_image(self.target, &before)?;
+        let result = read(&bytes, &binding);
+        drop(bytes);
+        self.recheck_generation(Some(&before), notebook)?;
+        Ok((file, before, result.map_err(|_| IndexError::Unusable)?))
     }
 
     fn publish(
@@ -303,28 +320,29 @@ pub fn rebuild(root: &Path, target: &Path) -> Result<(), IndexError> {
 pub fn verify(root: &Path, target: &Path) -> Result<Freshness, IndexError> {
     let notebook = Notebook::open(root)?;
     let cache = Cache::open(&notebook, target)?;
-    let binding = binding(&notebook)?;
-    let original = cache.generation()?;
-    let Some(before) = &original else {
-        cache.recheck_generation(None, &notebook)?;
-        return Err(IndexError::Unusable);
-    };
-    let (_file, bytes) = read_image(target, before)?;
-    let cached = image::decode(&bytes, &binding);
-    drop(bytes);
-    cache.recheck_generation(original.as_ref(), &notebook)?;
-    let cached = cached.map_err(|_| IndexError::Unusable)?;
+    let (_file, before, cached) = cache.read(&notebook, image::decode)?;
 
     let notes = snapshot(&notebook)?;
     if snapshot(&notebook)? != notes {
         return Err(Error::Stale.into());
     }
-    cache.recheck_generation(original.as_ref(), &notebook)?;
+    cache.recheck_generation(Some(&before), &notebook)?;
     Ok(if notes == cached {
         Freshness::Current
     } else {
         Freshness::Stale
     })
+}
+
+/// Search the last rebuilt cache snapshot without reading live Markdown.
+pub fn search(root: &Path, target: &Path, phrase: &OsStr) -> Result<SearchResults, IndexError> {
+    let phrase = validate_phrase(phrase)?;
+    let notebook = Notebook::open(root)?;
+    let cache = Cache::open(&notebook, target)?;
+    let (_file, _, results) = cache.read(&notebook, |bytes, binding| {
+        image::search(bytes, binding, phrase)
+    })?;
+    Ok(results)
 }
 
 fn rebuild_with(

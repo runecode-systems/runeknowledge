@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::Path;
 
 const MAX_PHRASE_BYTES: usize = 96;
-const MAX_HITS: usize = 50;
+pub(crate) const MAX_HITS: usize = 50;
 const MAX_EXCERPT_BYTES: usize = 160;
 const BEFORE_BYTES: usize = 24;
 const OMISSION: char = '…';
@@ -25,16 +25,7 @@ pub struct SearchResults {
 
 /// Search the Markdown source of an existing Notebook, returning up to 50 lines.
 pub fn search(root: &Path, phrase: &OsStr) -> Result<SearchResults, Error> {
-    let phrase = phrase
-        .to_str()
-        .filter(|phrase| {
-            phrase.len() <= MAX_PHRASE_BYTES
-                && !phrase.trim().is_empty()
-                && !phrase.chars().any(unsafe_for_output)
-        })
-        .ok_or(Error::Invalid(
-            "expected a UTF-8 search phrase of 1–96 bytes with non-whitespace text and no control characters",
-        ))?;
+    let phrase = validate_phrase(phrase)?;
     let mut results = SearchResults::default();
     results.diagnostics = inspect(root, |path, contents| {
         // Preserve exact read paths without emitting formatting controls in a row.
@@ -45,6 +36,19 @@ pub fn search(root: &Path, phrase: &OsStr) -> Result<SearchResults, Error> {
         Ok(())
     })?;
     Ok(results)
+}
+
+pub(crate) fn validate_phrase(phrase: &OsStr) -> Result<&str, Error> {
+    phrase
+        .to_str()
+        .filter(|phrase| {
+            phrase.len() <= MAX_PHRASE_BYTES
+                && !phrase.trim().is_empty()
+                && !phrase.chars().any(unsafe_for_output)
+        })
+        .ok_or(Error::Invalid(
+            "expected a UTF-8 search phrase of 1–96 bytes with non-whitespace text and no control characters",
+        ))
 }
 
 impl SearchHit {
@@ -95,7 +99,7 @@ fn visible(c: char) -> char {
     if unsafe_for_output(c) { '�' } else { c }
 }
 
-fn excerpt(line: &str, matched: Range<usize>) -> String {
+pub(crate) fn excerpt(line: &str, matched: Range<usize>) -> String {
     let mut excerpt = String::new();
     let mut before = String::new();
     for c in line[..matched.start].chars().rev().map(visible) {
