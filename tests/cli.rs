@@ -10,6 +10,8 @@ mod index;
 mod index_isolation;
 #[path = "cli/portable_notebook.rs"]
 mod portable_notebook;
+#[path = "cli/read_json.rs"]
+mod read_json;
 #[path = "cli/search.rs"]
 mod search;
 #[path = "cli/stable_link.rs"]
