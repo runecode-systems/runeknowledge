@@ -1,4 +1,4 @@
-use runeknowledge::{Error, ListDiagnostic, Resolution, list, read, resolve, splice};
+use runeknowledge::{Error, ListDiagnostic, Resolution, list, read, resolve, search, splice};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -44,6 +44,9 @@ fn run() -> Result<ExitCode, Error> {
             }
         }
         [command, root, id] if command == "resolve" => return resolve_command(Path::new(root), id),
+        [command, root, phrase] if command == "search" => {
+            return search_command(Path::new(root), phrase);
+        }
         [command, root, name] if command == "read" => {
             let bytes = read(Path::new(root), name)?;
             let mut stdout = io::stdout().lock();
@@ -68,7 +71,7 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn splice ROOT NAME.md START END BASE_LEN",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN",
             ));
         }
     }
@@ -99,6 +102,39 @@ fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
         Resolution::Found(_) => unreachable!(),
     }
     Ok(ExitCode::from(1))
+}
+
+fn search_command(root: &Path, phrase: &OsStr) -> Result<ExitCode, Error> {
+    let results = search(root, phrase)?;
+    let mut stdout = io::BufWriter::new(File::from(io::stdout().as_fd().try_clone_to_owned()?));
+    for hit in &results.hits {
+        writeln!(stdout, "{}\t{}\t{}", hit.path, hit.line, hit.excerpt)?;
+    }
+    stdout.flush()?;
+
+    let incomplete = !results.diagnostics.is_empty();
+    if results.hits.is_empty() || incomplete || results.truncated {
+        let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+        if results.hits.is_empty() {
+            if incomplete {
+                writeln!(stderr, "rkn: no matches in inspected files")?;
+            } else {
+                writeln!(stderr, "rkn: no matches")?;
+            }
+        }
+        if incomplete {
+            writeln!(stderr, "rkn: incomplete Notebook inspection")?;
+            write_diagnostics(&mut stderr, results.diagnostics)?;
+        }
+        if results.truncated {
+            writeln!(
+                stderr,
+                "rkn: results truncated to {} matching lines",
+                results.hits.len()
+            )?;
+        }
+    }
+    Ok(ExitCode::from(u8::from(incomplete || results.truncated)))
 }
 
 fn write_diagnostics(stderr: &mut File, diagnostics: Vec<ListDiagnostic>) -> io::Result<()> {

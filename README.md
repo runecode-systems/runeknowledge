@@ -29,9 +29,9 @@ RuneKnowledge is in early development. There is no public release yet.
 
 The experimental `rkn` CLI is a developer preview you can try from a source
 checkout. It lists and reads UTF-8 Markdown throughout an existing Notebook
-directory, resolves experimental note IDs within that directory, and supports
-byte-range edits to direct Markdown children. The full v0.1 headless CLI is
-planned.
+directory, resolves experimental note IDs, searches Markdown source for literal
+phrases, and supports byte-range edits to direct Markdown children. The full
+v0.1 headless CLI is planned.
 
 Build with `cargo build --offline --locked --bin rkn` using Rust 1.97.1.
 
@@ -112,6 +112,54 @@ ignored for ID matching.
 | 2 | Invalid arguments, invalid ID, or unsafe root |
 | 4 | Root identity changed during inspection |
 | 5 | Fatal filesystem or output error |
+
+### Search a Notebook
+
+Use `rkn search <notebook> <phrase>` to find a literal phrase in one Notebook.
+Search the synthetic example and pass the returned path to `read`.
+
+```sh
+target/debug/rkn search "$notebook" 'Friday'
+target/debug/rkn read "$notebook" 'Projects/Atlas/Meeting notes.md'
+```
+
+The search prints these tab-separated rows on stdout.
+
+```text
+Projects/Atlas/Meeting notes.md	7	…ill label both trays on Friday. Rowan will bring a measuring cup.
+Projects/Atlas/種.md	3	Friday: tray labels are ready. The first measurements are due Monday.
+```
+
+Each row contains the exact Notebook-relative path, one-based line number, and
+excerpt around the first match on that line. Supply one UTF-8 argument of 1 to
+96 bytes with at least one non-whitespace character. Terminal controls, Unicode
+line separators, and directional formatting controls are rejected in phrases.
+Matching is case-sensitive, preserves spaces, and uses the original text without
+Unicode normalization. Search checks all Markdown source, including frontmatter
+and fenced code, regardless of note IDs. It accepts LF, CRLF, and an
+unterminated final line. Each matching line contributes at most one row.
+
+Search uses the same read-only inspection as `list` and keeps at most 50 matches
+in UTF-8 byte order by path, then numeric line order. Excerpts include up to 24
+rendered bytes before the match and fit within 160 UTF-8 bytes. `…` marks
+omitted context and `�` replaces terminal controls, Unicode line separators,
+and directional formatting controls. Search skips paths containing those
+characters and reports them on stderr. Inspection still reads each eligible
+file in full and retains pending directories and diagnostics, so total memory
+and elapsed time depend on the Notebook.
+
+| `search` exit code | Meaning |
+| --- | --- |
+| 0 | Complete search. If there are no matches, stderr says `rkn: no matches`. |
+| 1 | Inspection incomplete, results truncated, or both. Stdout contains the valid rows found. Stderr reports each condition and describes skipped entries. An empty partial result reports no matches in inspected files. |
+| 2 | Invalid arguments, invalid phrase, or unsafe root |
+| 4 | Root identity changed during inspection |
+| 5 | Fatal filesystem or output error |
+
+Exactly 50 matching lines fit. Truncation means at least 51 matching lines
+were found in inspected files.
+
+### Read and edit safely
 
 All commands assume a stable, trusted local directory. Path-based checks cannot
 guarantee containment if another process deliberately replaces files or
