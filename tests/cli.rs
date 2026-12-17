@@ -82,6 +82,17 @@ fn splice(fixture: &Fixture, fields: [&str; 3], bytes: &[u8]) -> Output {
 }
 
 #[test]
+fn version_reports_the_package_version() {
+    let output = rkn().arg("--version").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        concat!("rkn ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn read_is_exact_and_splice_preserves_bytes_outside_the_edit() {
     let fixture = Fixture::new();
     let note = fixture.root.join("note.md");
