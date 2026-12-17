@@ -1,4 +1,6 @@
 mod common;
+#[path = "cli/search.rs"]
+mod search;
 
 use common::Fixture;
 use std::ffi::OsStr;

@@ -10,7 +10,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 mod resolve;
+mod search;
 pub use resolve::{Resolution, resolve};
+pub use search::{SearchHit, SearchResults, search};
 
 #[derive(Debug)]
 pub enum Error {
