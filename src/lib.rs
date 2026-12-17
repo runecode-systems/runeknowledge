@@ -418,7 +418,32 @@ fn splice_with(
     range: Range<usize>,
     base: &[u8],
     replacement: &[u8],
+    checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+) -> Result<Save, Error> {
+    splice_with_validation(
+        root,
+        name,
+        range,
+        base,
+        replacement,
+        checkpoint,
+        |_, _, _| Ok(()),
+    )
+}
+
+enum ValidationStep<'a> {
+    BeforeWrite(#[cfg_attr(not(test), allow(dead_code))] &'a File),
+    BeforeRename,
+}
+
+fn splice_with_validation(
+    root: &Path,
+    name: &OsStr,
+    range: Range<usize>,
+    base: &[u8],
+    replacement: &[u8],
     mut checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+    mut validate: impl FnMut(&Notebook, &Metadata, ValidationStep<'_>) -> Result<(), Error>,
 ) -> Result<Save, Error> {
     let prior = utf8(base)?;
     utf8(replacement)?;
@@ -442,6 +467,12 @@ fn splice_with(
     }
 
     let mut staged = Staged::create(&notebook.root)?;
+    // The proof can bind the reserved inode before any replacement bytes are written.
+    validate(
+        &notebook,
+        &original,
+        ValidationStep::BeforeWrite(&staged.file),
+    )?;
     staged.file.write_all(&base[..range.start])?;
     checkpoint(SaveStep::Write)?;
     staged.file.write_all(replacement)?;
@@ -451,6 +482,7 @@ fn splice_with(
     checkpoint(SaveStep::TempSync)?;
     staged.file.sync_all()?;
 
+    validate(&notebook, &original, ValidationStep::BeforeRename)?;
     let (latest, contents) = notebook.snapshot(&target).map_err(|error| match error {
         Error::Invalid(_) => Error::Stale,
         Error::Io(ref io_error) if io_error.kind() == io::ErrorKind::NotFound => Error::Stale,
