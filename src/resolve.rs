@@ -1,5 +1,6 @@
 use crate::{Error, ListDiagnostic, inspect};
 use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 const MAX_ID_BYTES: usize = 128;
@@ -141,4 +142,113 @@ pub(super) fn frontmatter(contents: &str) -> Result<Frontmatter<'_>, Error> {
 fn line_text(line: &str) -> &str {
     line.strip_suffix('\n')
         .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+pub(super) fn read_header_id(
+    file: impl Read,
+    remaining: &mut usize,
+    limit_error: &'static str,
+) -> Result<Option<String>, Error> {
+    // A one-byte buffer stops at the closing delimiter without prefetching body bytes.
+    let header_limit = MAX_HEADER_BYTES + '\u{feff}'.len_utf8();
+    // Leave room to distinguish EOF from a closing line cut off at the limit.
+    let allowance = (*remaining).min(header_limit + 1) as u64;
+    let mut input = BufReader::with_capacity(1, file.take(allowance));
+    let mut bytes = Vec::new();
+    let read = (|| -> Result<(), Error> {
+        input.read_until(b'\n', &mut bytes)?;
+        let first = str::from_utf8(&bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+        if line_text(first.strip_prefix('\u{feff}').unwrap_or(first)) == "---" {
+            loop {
+                let start = bytes.len();
+                if input.read_until(b'\n', &mut bytes)? == 0
+                    || matches!(&bytes[start..], b"---\n" | b"---\r\n" | b"---")
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    })();
+    // Charge partial reads and malformed input before returning any error.
+    let unread = input.get_ref().limit();
+    *remaining -= (allowance - unread) as usize;
+    if unread == 0 {
+        return Err(Error::Invalid(limit_error));
+    }
+    read?;
+    let header = str::from_utf8(&bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+    Ok(frontmatter(header)?.id.map(str::to_owned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    const LIMIT: &str = "input limit";
+
+    #[test]
+    fn malformed_reads_exhaust_the_shared_budget() {
+        let mut remaining = 8;
+        for expected in [5, 2] {
+            assert!(matches!(
+                read_header_id(&b"\xffx\n"[..], &mut remaining, LIMIT),
+                Err(Error::Invalid("expected valid UTF-8"))
+            ));
+            assert_eq!(remaining, expected);
+        }
+        assert!(matches!(
+            read_header_id(&b"\xffx\n"[..], &mut remaining, LIMIT),
+            Err(Error::Invalid(LIMIT))
+        ));
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn partial_io_failure_charges_bytes_already_read() {
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+
+        let failure = b"abc".as_slice().chain(FailingReader);
+        let mut remaining = 8;
+        assert!(matches!(
+            read_header_id(failure, &mut remaining, LIMIT),
+            Err(Error::Io(_))
+        ));
+        assert_eq!(remaining, 5);
+    }
+
+    #[test]
+    fn accepts_exact_header_limit_after_bom() {
+        for closing in ["\n---\n", "\n---"] {
+            let prefix = "\u{feff}---\nid: note\ntype: ";
+            let size = MAX_HEADER_BYTES + '\u{feff}'.len_utf8();
+            let padding = "x".repeat(size - prefix.len() - closing.len());
+            let header = format!("{prefix}{padding}{closing}");
+            let suffix = if closing.ends_with('\n') { "body" } else { "" };
+            let mut remaining = size + 2;
+            let note = format!("{header}{suffix}");
+            let id = read_header_id(note.as_bytes(), &mut remaining, LIMIT).unwrap();
+            assert_eq!(id.as_deref(), Some("note"));
+            assert_eq!(remaining, 2);
+
+            let overlong = if closing.ends_with('\n') {
+                format!("{prefix}x{padding}{closing}")
+            } else {
+                // The exact-limit prefix must not hide an invalid closing line.
+                format!("{header}x")
+            };
+            let mut remaining = size + 2;
+            assert!(matches!(
+                read_header_id(overlong.as_bytes(), &mut remaining, LIMIT),
+                Err(Error::Invalid(LIMIT))
+            ));
+            assert_eq!(remaining, 1);
+        }
+    }
 }

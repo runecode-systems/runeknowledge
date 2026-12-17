@@ -91,6 +91,18 @@ Gather real-world pre-v1.0 usage feedback, fix defects, improve usability and pr
 
 [Engine boundaries](01-architecture.md#execution-boundaries) · [Portable identity](02-portability-recovery.md#identity-and-link-resolution) · [Index lifecycle](05-search-relationships.md#index-lifecycle) · [CLI schema](06-agents-extensions.md#proposed-cli-schema-v1--product-v01-g1)
 
+Local groundwork includes external index rebuild and verification (#10),
+opt-in indexed search (#11), and read-only relative-path backlinks (#12).
+The single-Notebook stable-link experiment adds a fresh-process rename
+check from a portable fixture record and previews the exact relative repair.
+On the worktree based at `a29a8e9`, the scratch reproduction and nine CLI
+tests passed on macOS 26.6.2 arm64 with Rust 1.97.1. They cover unchanged
+source bytes, reopen without an index, missing and duplicate IDs, incomplete
+identity inspection, detached or ambiguous anchors, unsafe targets, old-path
+reuse, and unsupported rendering. This is limited F1 evidence. Full Stage 1
+acceptance and a durable reference format remain open.
+[Reproduction](../../README.md#try-the-experimental-stable-link-rename-proof)
+
 ### Stage 2 Desktop
 
 - **Deliverable** · Tauri editor, tabs and split panes, backlinks, scoped search, Markdown round-trip and external changes. Qualify Linux/macOS first.

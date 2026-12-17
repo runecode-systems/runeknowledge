@@ -14,6 +14,8 @@ mod backlinks;
 pub mod index;
 mod resolve;
 mod search;
+#[doc(hidden)]
+pub use backlinks::experimental::experimental_stable_link;
 pub use backlinks::{Backlink, BacklinkResults, backlinks};
 pub use resolve::{Resolution, resolve};
 pub use search::{SearchHit, SearchResults, search};
@@ -138,15 +140,7 @@ impl Notebook {
         remaining: Option<&mut usize>,
         limit_error: &'static str,
     ) -> Result<(Metadata, Vec<u8>), Error> {
-        self.check_parent(target)?;
-        let before = regular_metadata(target)?;
-        let mut file = File::open(target)?;
-        let opened = file.metadata()?;
-        check_target(&opened)?;
-        if !same_identity(&before, &opened) {
-            return Err(Error::Stale);
-        }
-
+        let (mut file, opened) = self.open_note(target)?;
         let mut bytes = Vec::new();
         let bounded = remaining.is_some();
         if let Some(remaining) = remaining {
@@ -167,6 +161,18 @@ impl Notebook {
             return Err(Error::Stale);
         }
         Ok((current, bytes))
+    }
+
+    fn open_note(&self, target: &Path) -> Result<(File, Metadata), Error> {
+        self.check_parent(target)?;
+        let before = regular_metadata(target)?;
+        let file = File::open(target)?;
+        let opened = file.metadata()?;
+        check_target(&opened)?;
+        if !same_identity(&before, &opened) {
+            return Err(Error::Stale);
+        }
+        Ok((file, opened))
     }
 
     fn read(&self, name: &Path) -> Result<String, Error> {

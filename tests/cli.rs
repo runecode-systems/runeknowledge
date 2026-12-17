@@ -8,6 +8,8 @@ mod index;
 mod index_isolation;
 #[path = "cli/search.rs"]
 mod search;
+#[path = "cli/stable_link.rs"]
+mod stable_link;
 
 use common::{Fixture, inventory};
 use std::ffi::OsStr;
