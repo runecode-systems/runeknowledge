@@ -246,3 +246,7 @@ preview. FTS5 `MATCH` uses tokens. For example, `friday` matches the token
   counts physical lines, including blanks and comments, in tracked Rust
   files under `src/`. It skips `tests.rs`, `*.generated.rs`, and files in
   `tests/`, `generated/`, or `fixtures/` directories.
+
+## License
+
+RuneKnowledge is licensed under the [Apache License, Version 2.0](LICENSE).
