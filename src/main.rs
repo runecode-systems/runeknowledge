@@ -1,4 +1,6 @@
-use runeknowledge::{Error, ListDiagnostic, Resolution, list, read, resolve, search, splice};
+use runeknowledge::{
+    Error, ListDiagnostic, Resolution, SearchResults, list, read, resolve, search, splice,
+};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -50,6 +52,9 @@ fn run() -> Result<ExitCode, Error> {
         [command, action, root, target] if command == "index" => {
             return index_command(action, Path::new(root), Path::new(target));
         }
+        [command, action, root, target, phrase] if command == "index" && action == "search" => {
+            return index_search_command(Path::new(root), Path::new(target), phrase);
+        }
         [command, root, name] if command == "read" => {
             let bytes = read(Path::new(root), name)?;
             let mut stdout = io::stdout().lock();
@@ -74,7 +79,7 @@ fn run() -> Result<ExitCode, Error> {
         }
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE",
+                "usage: rkn list ROOT | rkn read ROOT PATH.md | rkn resolve ROOT NOTE_ID | rkn search ROOT PHRASE | rkn splice ROOT NAME.md START END BASE_LEN | rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
             ));
         }
     }
@@ -93,19 +98,14 @@ fn index_command(action: &OsStr, root: &Path, target: &Path) -> Result<ExitCode,
         }),
         _ => {
             return Err(Error::Invalid(
-                "usage: rkn index (rebuild|verify) ROOT INDEX_FILE",
+                "usage: rkn index (rebuild|verify) ROOT INDEX_FILE | rkn index search ROOT INDEX_FILE PHRASE",
             ));
         }
     };
     let (status, code) = match result {
         Ok(success) => success,
         Err(IndexError::Unusable) => ("unusable", 1),
-        Err(IndexError::Incomplete(diagnostics)) => {
-            let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
-            writeln!(stderr, "rkn: incomplete Notebook inspection")?;
-            write_diagnostics(&mut stderr, diagnostics)?;
-            return Ok(ExitCode::from(1));
-        }
+        Err(IndexError::Incomplete(diagnostics)) => return incomplete_index(diagnostics),
         Err(IndexError::Filesystem(Error::Busy)) => {
             let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
             writeln!(stderr, "rkn: cache directory is busy")?;
@@ -132,11 +132,40 @@ fn index_command(action: &OsStr, root: &Path, target: &Path) -> Result<ExitCode,
     Ok(ExitCode::from(code))
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn index_search_command(root: &Path, target: &Path, phrase: &OsStr) -> Result<ExitCode, Error> {
+    use runeknowledge::index::{self, IndexError};
+
+    match index::search(root, target, phrase) {
+        Ok(results) => write_search_results(results),
+        Err(IndexError::Unusable) => {
+            let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+            writeln!(stderr, "rkn: unusable cache")?;
+            Ok(ExitCode::from(1))
+        }
+        Err(IndexError::Incomplete(diagnostics)) => incomplete_index(diagnostics),
+        Err(IndexError::Filesystem(error)) => Err(error),
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn incomplete_index(diagnostics: Vec<ListDiagnostic>) -> Result<ExitCode, Error> {
+    let mut stderr = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+    writeln!(stderr, "rkn: incomplete Notebook inspection")?;
+    write_diagnostics(&mut stderr, diagnostics)?;
+    Ok(ExitCode::from(1))
+}
+
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn index_command(_action: &OsStr, _root: &Path, _target: &Path) -> Result<ExitCode, Error> {
     Err(Error::Invalid(
         "index commands are available on macOS arm64",
     ))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn index_search_command(root: &Path, target: &Path, _phrase: &OsStr) -> Result<ExitCode, Error> {
+    index_command(OsStr::new("search"), root, target)
 }
 
 fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
@@ -166,7 +195,10 @@ fn resolve_command(root: &Path, id: &OsStr) -> Result<ExitCode, Error> {
 }
 
 fn search_command(root: &Path, phrase: &OsStr) -> Result<ExitCode, Error> {
-    let results = search(root, phrase)?;
+    write_search_results(search(root, phrase)?)
+}
+
+fn write_search_results(results: SearchResults) -> Result<ExitCode, Error> {
     let mut stdout = io::BufWriter::new(File::from(io::stdout().as_fd().try_clone_to_owned()?));
     for hit in &results.hits {
         writeln!(stdout, "{}\t{}\t{}", hit.path, hit.line, hit.excerpt)?;

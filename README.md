@@ -210,6 +210,71 @@ before retrying. Rebuilds cooperate through a lock on the cache directory.
 Independent edits and path changes can still race the final checks. The
 filesystem contract requires trusted directories and a stable path hierarchy.
 
+### Search the last rebuild snapshot
+
+`rkn index search ROOT INDEX_FILE PHRASE` is an opt-in, read-only search of the
+last successfully rebuilt snapshot. Edits, renames, and deletions appear in
+indexed results after a rebuild. Until then the cache can return stale paths
+and private content. Use `rkn search ROOT PHRASE` to search live Markdown.
+
+The indexed command binds the entire argument as one SQLite FTS5 `unicode61`
+token phrase. It matches consecutive whole tokens on one line and folds case
+and many Latin diacritics. Punctuation usually separates tokens, including
+quotes and `*`. FTS operators and prefix syntax have no special meaning in the
+argument. Punctuation-only phrases have no matches, and contiguous CJK text
+can form a single token. The same 1–96 byte phrase rules as live search apply.
+
+Each row has a relative path, one-based line number, and terminal-safe snippet
+of at most 160 UTF-8 bytes, separated by tabs. Results are ordered by path and
+line, and each matching line appears once. A complete search exits 0 and
+reports `rkn: no matches` on stderr when empty. With more than 50 matches,
+stdout contains the first 50 and stderr reports truncation with exit 1. An
+unusable cache, including a missing or wrong-Notebook cache, also exits 1 with
+a diagnostic and empty stdout. Unsafe arguments or paths exit 2, an observed
+generation change exits 4, and filesystem or output errors exit 5. Search
+validates the existing cache before returning results. It never rebuilds the
+cache or falls back to Markdown.
+
+Try the snapshot behavior on a disposable copy of the fictional example.
+
+```sh
+demo="$(mktemp -d "${TMPDIR:-/tmp}/rkn-search.XXXXXXXX")"
+demo="$(cd "$demo" && pwd -P)"
+cp -R examples "$demo/notebook"
+notebook="$demo/notebook"
+index_file="$demo/index.sqlite"
+note="$notebook/Projects/Atlas/Meeting notes.md"
+target/debug/rkn index rebuild "$notebook" "$index_file"
+target/debug/rkn index search "$notebook" "$index_file" '種'
+sed 's/Friday/Sunday/' "$note" > "$demo/edited.md"
+mv "$demo/edited.md" "$note"
+target/debug/rkn search "$notebook" 'Sunday'                         # finds the edit
+target/debug/rkn index search "$notebook" "$index_file" 'Sunday'     # no matches
+target/debug/rkn index rebuild "$notebook" "$index_file"
+target/debug/rkn index search "$notebook" "$index_file" 'Sunday'     # finds the edit
+```
+
+#### Small timing comparison
+
+On a macOS arm64 Mac mini using the offline debug build, two synthetic
+Notebooks contained 100 and 1,000 eight-line notes. Both commands returned
+identical output for one whole-token hit and one miss. The table gives median
+elapsed milliseconds over five warmed CLI invocations per query and mode,
+with the mode order alternated. The rebuild column is one separate run.
+
+| Notes | Live hit | Indexed hit | Live miss | Indexed miss | Rebuild |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 4.97 | 4.54 | 5.53 | 4.87 | 22.73 |
+| 1,000 | 31.43 | 17.85 | 31.08 | 17.86 | 102.45 |
+
+Separate instrumentation in a temporary CLI build measured SQLite image
+validation at 2.28–4.41 ms for 100 notes and 15.83–15.89 ms for 1,000 notes
+(hit and miss medians). `MATCH` and result collection took 0.05–0.12 ms.
+These phase timings exclude process startup, filesystem checks, image loading
+from disk, and terminal output. Reading and validating the full image on every
+indexed invocation can dominate the query. Performance varies with the
+Notebook, cache size, and machine.
+
 ### Read and edit safely
 
 All commands assume a stable, trusted local directory. Path-based checks cannot
