@@ -5,8 +5,15 @@ selects the Notebook root. The shared Vue UI receives a folder label, an opaque
 session, the listed relative paths, and a count of skipped entries. Rust handles
 Notebook commands and calls the existing RuneKnowledge library directly.
 
-The reader groups notes by their exact relative paths. **Read** previews
-headings, paragraphs, flat lists, quotes and fenced code. It displays inline
+The sidebar starts in **All notes**, grouped in listing order by exact relative
+path. **Browse folders** starts at the Notebook root and shows immediate child
+folders and direct notes. **Up** goes to the parent, and **Show containing
+folder** reveals the selected note's folder without reopening the note. Folder
+navigation uses the paths from the current Notebook inspection and preserves
+the open note, view and scroll position. Reopening a Notebook refreshes the
+listing and returns to **All notes**.
+
+**Read** previews headings, paragraphs, flat lists, quotes and fenced code. It displays inline
 syntax and frontmatter as text. Ambiguous blocks can fall back to a literal
 preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 **Source** displays the original Markdown string as selectable text. Neither

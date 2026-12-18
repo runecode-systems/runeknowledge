@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { createRenderer, markRaw, nextTick } from "vue";
 import { compileScript, parse } from "vue/compiler-sfc";
-import { pathGroups, previewMarkdown } from "../src/reader.ts";
+import { notebookFolders, pathGroups, previewMarkdown } from "../src/reader.ts";
 
 test("paths retain engine order, exact identities and consecutive parent runs", () => {
   const paths = ["A/0.md", "A/B/Same.md", "A/Same.md", "A /Same.md", "Same.md",
@@ -13,6 +13,26 @@ test("paths retain engine order, exact identities and consecutive parent runs", 
   assert.deepEqual(groups.map(group => group.parent), ["A", "A/B", "A", "A ", "", "é", "e\u0301", "種"]);
   assert.deepEqual(groups.flatMap(group => group.notes.map(entry => entry.path)), paths);
   assert.deepEqual(groups.slice(-3).map(group => group.notes[0].name), [" note .md", " note .md", "%20.md"]);
+});
+
+test("folder projection keeps immediate children and exact direct notes in first-seen order", () => {
+  const paths = ["A/Child/Deep/Same.md", "AB/Same.md", "A/First.md", "A /Same.md",
+    "Same.md", "A/Same.md", "é/Same.md", "e\u0301/Same.md", "%20/Same.md", "a/Same.md"];
+  const folders = notebookFolders(paths);
+  assert.deepEqual(folders.get("").children.map(entry => entry.path), ["A", "AB", "A ", "é", "e\u0301", "%20", "a"]);
+  assert.deepEqual(folders.get("").notes, [{ path: "Same.md", name: "Same.md" }]);
+  assert.deepEqual(folders.get("A"), {
+    parent: "", children: [{ path: "A/Child", name: "Child" }],
+    notes: [{ path: "A/First.md", name: "First.md" }, { path: "A/Same.md", name: "Same.md" }],
+  });
+  assert.deepEqual(folders.get("A/Child"), {
+    parent: "A", children: [{ path: "A/Child/Deep", name: "Deep" }], notes: [],
+  });
+  assert.deepEqual(folders.get("A/Child/Deep").notes.map(entry => entry.path), [paths[0]]);
+  for (const folder of ["AB", "A ", "é", "e\u0301", "%20", "a"]) {
+    assert.deepEqual(folders.get(folder).notes, [{ path: `${folder}/Same.md`, name: "Same.md" }]);
+  }
+  assert.deepEqual([...notebookFolders([])], [["", { parent: "", children: [], notes: [] }]]);
 });
 
 test("preview recognizes supported block boundaries and preserves fenced content", () => {
@@ -270,6 +290,98 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   assert.equal(ui.focused, ui.button("Open Notebook"));
 });
 
+test("browse, Up and reveal preserve the exact selection, view and scroll without native calls", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const path = "Projects/Atlas/種 %20  .md";
+  const paths = ["Root.md", path, "Projects /Atlas/種 %20  .md", "Projects/Other.md"];
+  const click = label => ui.button(label).props.onClick();
+  const notePaths = () => ui.nodes().filter(n => n.tag === "button" && paths.includes(n.props["aria-label"]))
+    .map(n => n.props["aria-label"]);
+  const opening = click("Open Notebook");
+  ui.calls.shift().resolve(selection("1", paths, 1));
+  await opening;
+  assert.deepEqual(notePaths(), paths);
+  assert.equal(ui.focused, ui.button(paths[0]));
+
+  await click("Browse folders");
+  assert.equal(ui.focused.props.tabindex, "-1");
+  assert.ok(ui.nodes().some(n => n.text === "Notebook root"));
+  assert.ok(!ui.nodes().some(n => n.props["aria-label"] === "Up to parent folder"));
+  assert.deepEqual(notePaths(), [paths[0]]);
+  assert.ok(ui.button("Open folder Projects /"));
+  await click("Open folder Projects/");
+  assert.deepEqual(notePaths(), [paths[3]]);
+  await click("Open folder Projects/Atlas/");
+  assert.equal(ui.focused.children[0].text, "Projects/Atlas/");
+  assert.deepEqual(notePaths(), [path]);
+  assert.equal(ui.calls.length, 0);
+  assert.ok(ui.nodes().some(n => n.text === "Partial inspection."));
+
+  const reading = click(path);
+  const read = ui.calls.shift();
+  assert.equal(read.command, "read_note");
+  assert.deepEqual(read.args, { session: "1", path, order: 1 });
+  read.resolve({ session: "1", path, content: "# Seed log\n", revision: null });
+  await reading;
+  const source = ui.button("Source");
+  await source.props.onClick({ currentTarget: source });
+  const pane = ui.nodes().find(n => n.tag === "section");
+  pane.scrollTop = 88;
+  await click("Up to parent folder");
+  assert.equal(ui.focused.children[0].text, "Projects/");
+  assert.deepEqual(notePaths(), [paths[3]]);
+  await click("Show containing folder");
+  assert.equal(ui.focused.children[0].text, "Projects/Atlas/");
+  assert.equal(ui.button(path).props["aria-current"], "true");
+
+  const cancelled = click("Open Notebook");
+  await nextTick();
+  assert.equal(ui.button("All notes").props["aria-disabled"], true);
+  await click("All notes");
+  ui.calls.shift().resolve(null);
+  await cancelled;
+  assert.deepEqual(notePaths(), [path]);
+  assert.equal(ui.focused, ui.button("Open Notebook"));
+  await click("All notes");
+  assert.equal(ui.focused.children[0].text, "All notes");
+  assert.deepEqual(notePaths(), paths);
+  assert.equal(ui.button(path).props["aria-current"], "true");
+  assert.equal(source.props["aria-pressed"], true);
+  assert.equal(pane.scrollTop, 88);
+  assert.equal(ui.nodes().find(n => n.tag === "pre").text, "# Seed log\n");
+  assert.equal(ui.calls.length, 0);
+
+  await click("Show containing folder");
+  const stale = click(path);
+  const oldRead = ui.calls.shift();
+  const replacement = click("Open Notebook");
+  ui.calls.shift().resolve(selection("2", [path]));
+  await replacement;
+  oldRead.reject("notebook_changed");
+  await stale;
+  assert.ok(ui.button("Browse folders"));
+  assert.equal(ui.focused, ui.button(path));
+  await click("Browse folders");
+  await click("Open folder Projects/");
+  await click("Open folder Projects/Atlas/");
+  const revoked = click(path);
+  ui.calls.shift().reject("inactive_session");
+  await revoked;
+  assert.equal(ui.focused, ui.button("Open Notebook"));
+  assert.ok(!ui.nodes().some(n => n.tag === "nav"));
+
+  const reopened = click("Open Notebook");
+  ui.calls.shift().resolve(selection("3", [path]));
+  await reopened;
+  await click("Browse folders");
+  const failed = click("Open Notebook");
+  ui.calls.shift().reject("cannot_open");
+  await failed;
+  assert.equal(ui.focused, ui.button("Open Notebook"));
+  assert.ok(!ui.nodes().some(n => n.tag === "nav"));
+});
+
 test("view switching preserves pane position and reveals the activated control", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -306,6 +418,11 @@ test("empty and partial-empty selections, stale and mismatched reads, retry and 
   assert.ok(ui.nodes().some(n => n.text === "No Markdown notes found"));
   await openNotebook(selection("2", [], 1));
   assert.ok(ui.nodes().some(n => n.text === "No readable notes found"));
+  await ui.button("Browse folders").props.onClick();
+  assert.equal(ui.focused.children[0].text, "Notebook root");
+  assert.ok(ui.nodes().every(n => n.tag !== "ul"));
+  assert.ok(ui.nodes().some(n => n.text === "Partial inspection."));
+  assert.equal(ui.calls.length, 0);
   await openNotebook(selection("3", ["Composed/é.md", "Decomposed/e\u0301.md"]));
   const slowRead = ui.button("Composed/é.md").props.onClick();
   const slow = ui.calls.shift();
@@ -319,6 +436,8 @@ test("empty and partial-empty selections, stale and mismatched reads, retry and 
   assert.ok(ui.nodes().some(n => n.props.role === "alert"));
   assert.ok(ui.nodes().every(n => !/mismatched|stale/.test(n.text)));
 
+  await ui.button("Browse folders").props.onClick();
+  await ui.button("Open folder Composed/").props.onClick();
   const retrying = ui.button("Retry note").props.onClick();
   const retry = ui.calls.shift();
   assert.deepEqual(retry.args, { session: "3", path: "Decomposed/e\u0301.md", order: 3 });
@@ -326,7 +445,10 @@ test("empty and partial-empty selections, stale and mismatched reads, retry and 
   await retrying;
   assert.ok(ui.nodes().some(n => n.text === "This note is empty."));
   assert.ok(ui.button("Source"));
+  assert.ok(ui.button("Composed/é.md"));
+  assert.ok(ui.nodes().some(n => n.text === "Composed/"));
 
+  await ui.button("All notes").props.onClick();
   const oldSession = chosen.props.onClick();
   const oldCall = ui.calls.shift();
   await openNotebook(selection("4", ["Decomposed/e\u0301.md"]));
@@ -356,13 +478,17 @@ test("source conversion preserves formatting and rejects unsupported source", as
   }
 });
 
-async function editableNote(ui, content, otherPath = "B.md") {
+async function editableNote(ui, content, otherPath = "B.md", folder) {
   const picking = ui.button("Open Notebook").props.onClick();
   ui.calls.shift().resolve(selection("1", ["A.md", otherPath]));
   await picking;
   const opening = ui.button("A.md").props.onClick();
   ui.calls.shift().resolve({ session: "1", path: "A.md", revision: "first", content });
   await opening;
+  if (folder) {
+    await ui.button("Browse folders").props.onClick();
+    await ui.button(`Open folder ${folder}/`).props.onClick();
+  }
   await ui.button("Edit Source").props.onClick();
   return ui.nodes().find(node => node.tag === "textarea");
 }
@@ -414,6 +540,12 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   await ui.button("Save").props.onClick();
   await ui.button("B.md").props.onClick();
   await ui.button("Open Notebook").props.onClick();
+  for (const label of ["Browse folders", "Show containing folder"]) {
+    const control = ui.button(label);
+    assert.equal(control.props.disabled, true);
+    await control.props.onClick();
+  }
+  assert.equal(ui.focused, editing);
   assert.equal(ui.calls.length, 0);
   assert.equal(ui.protectClose(), true);
 
@@ -421,6 +553,7 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   const pending = ui.button("Save").props.onClick();
   await ui.button("Save").props.onClick();
   await ui.button("Discard changes").props.onClick();
+  await ui.button("Show containing folder").props.onClick();
   assert.equal(ui.calls.length, 1);
   const save = ui.calls.shift();
   assert.equal(save.command, "save_note");
@@ -433,6 +566,10 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   await pending;
   assert.equal(ui.protectClose(), false);
   assert.ok(ui.button("Edit Source"));
+  await ui.button("Show containing folder").props.onClick();
+  assert.ok(ui.button("All notes"));
+  assert.equal(ui.button("A.md").props["aria-current"], "true");
+  assert.equal(ui.calls.length, 0);
 });
 
 test("a failed refresh after commit still guards close when the draft matches the old source", async t => {
@@ -505,7 +642,7 @@ test("missing acknowledgement times out and ignores a late reply during recovery
   assert.equal(ui.button("Save").props.disabled, false);
 });
 
-test("stale and invalidated saves retain the draft and block overwrite", async t => {
+test("stale saves retain the draft and block overwrite after rereading", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
   const otherPath = "Nested/Child.md";
@@ -539,6 +676,7 @@ test("stale and invalidated saves retain the draft and block overwrite", async t
   assert.equal(child.props.disabled, true);
   assert.equal(child.props["aria-disabled"], true);
   await child.props.onClick();
+  await ui.button("Show containing folder").props.onClick();
   assert.equal(ui.calls.length, 0);
   assert.equal(ui.button("A.md").props["aria-current"], "true");
   assert.ok(ui.focused === editing, "blocked navigation leaves focus on the draft");
@@ -546,19 +684,92 @@ test("stale and invalidated saves retain the draft and block overwrite", async t
   assert.equal(editing.props.value, "draft");
   assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
 
-  const failing = ui.button("Reread original note").props.onClick();
-  ui.calls.shift().reject("inactive_session");
-  await failing;
-  assert.equal(ui.button("Save").props.disabled, true);
-  assert.equal(editing.props.value, "draft");
-  assert.equal(ui.protectClose(), true);
   await ui.button("Discard changes").props.onClick();
   await nextTick();
   assert.equal(nav.props["aria-describedby"], undefined);
   assert.ok(!ui.nodes().includes(hint));
   assert.equal(child.props.disabled, false);
   assert.equal(child.props["aria-disabled"], false);
-  assert.ok(ui.focused === ui.nodes().find(node => node.tag === "section"), "discard restores reader focus");
+  assert.equal(ui.focused, ui.button("Edit Source"));
+  assert.ok(ui.nodes().some(node => node.text === "external"));
+});
+
+for (const invalidation of ["invalidated", "inactive_session", "notebook_changed"]) {
+  test(`discard after ${invalidation} removes the Notebook and focuses Open Notebook`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const edit = await editableNote(ui, "original", "Nested/Child/Note.md", "Nested");
+    const click = label => ui.button(label).props.onClick();
+    const pane = ui.nodes().find(n => n.tag === "section");
+    const folderControls = ["Up to parent folder", "All notes", "Open folder Nested/Child/", "Show containing folder"];
+    async function assertFolderBlocked() {
+      for (const label of folderControls) {
+        assert.equal(ui.button(label).props.disabled, true);
+        await click(label);
+      }
+      assert.ok(ui.nodes().some(n => n.text === "Nested/"));
+      assert.equal(ui.focused, edit);
+    }
+
+    edit.props.onCompositionstart();
+    edit.props.onInput({ target: { value: "draft" } });
+    await nextTick();
+    await assertFolderBlocked();
+    assert.equal(ui.calls.length, 0);
+    edit.props.onCompositionend({ target: { value: "draft" } });
+
+    const pending = click("Save");
+    const save = ui.calls.shift();
+    assert.equal(save.command, "save_note");
+    assert.deepEqual(save.args, { session: "1", path: "A.md", revision: "first", source: "draft" });
+    await assertFolderBlocked();
+    await click("Discard changes");
+    assert.equal(ui.calls.length, 0);
+    save.resolve({ ...save.args, outcome: invalidation === "invalidated" ? "invalidated" : "stale" });
+    await pending;
+    if (invalidation !== "invalidated") {
+      const pendingRead = click("Reread original note");
+      const reread = ui.calls.shift();
+      assert.equal(reread.command, "read_note");
+      assert.deepEqual(reread.args, { session: "1", path: "A.md", order: 2, recover: "first" });
+      await assertFolderBlocked();
+      await click("Discard changes");
+      assert.equal(ui.calls.length, 0);
+      reread.reject(invalidation);
+      await pendingRead;
+    }
+    assert.equal(edit.props.value, "draft");
+    assert.equal(ui.button("Save").props.disabled, true);
+    assert.ok(!ui.nodes().some(n => n.text === "Reread original note"));
+    assert.equal(ui.protectClose(), true);
+    await click("Discard changes");
+    await nextTick();
+    assert.ok(!ui.nodes().some(n => n.tag === "nav" || n.tag === "textarea" || n === pane));
+    assert.ok(ui.nodes().some(n => n.text === "Notebook unavailable"));
+    assert.equal(ui.focused, ui.button("Open Notebook"));
+    assert.equal(ui.protectClose(), false);
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("discarding a stale draft without rereading clears selection and keeps the current folder", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const edit = await editableNote(ui, "original", "Nested/Child.md", "Nested");
+  edit.props.onInput({ target: { value: "draft" } });
+  const pending = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  save.resolve({ ...save.args, outcome: "stale" });
+  await pending;
+  await ui.button("Discard changes").props.onClick();
+  await nextTick();
+  assert.ok(!ui.nodes().some(n => n.text === "Show containing folder" || n.props["aria-label"] === "Containing folders"));
+  assert.ok(ui.nodes().some(n => n.text === "Select a note to read it."));
+  assert.ok(ui.nodes().some(n => n.text === "Nested/"));
+  assert.equal(ui.focused, ui.nodes().find(n => n.tag === "section"));
+  await ui.button("All notes").props.onClick();
+  assert.equal(ui.button("A.md").props["aria-current"], undefined);
+  assert.equal(ui.calls.length, 0);
 });
 
 test("durability warning survives a canonical reread of the submitted bytes", async t => {

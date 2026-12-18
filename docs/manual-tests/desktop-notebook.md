@@ -106,6 +106,57 @@ target/debug/rkn read "$trial/Notebook" 'Projects/Atlas/種.md'
    Compare fixture contents before and after the reader operations, accounting
    for deliberate fixture additions, deletion and rename.
 
+## Read-only folder navigation
+
+Run offline with a fresh disposable copy on Fedora WebKitGTK (portal and
+Zenity fallback) and macOS WKWebView. Run the offline CLI and desktop build
+gates in the [desktop setup instructions](../../desktop/README.md#prerequisites-for-a-verification-run)
+before the native smoke test. Record the exact revision, fixture, OS, WebView,
+picker, observed result and evidence location for each run.
+
+```sh
+trial=$(mktemp -d)
+trial=$(cd "$trial" && pwd -P)
+cp -R examples "$trial/Notebook"
+notebook="$trial/Notebook"
+mkdir "$notebook/A" "$notebook/AB" "$notebook/A " "$notebook/%20" "$notebook/Empty folder"
+for folder in A AB 'A ' '%20'; do
+  printf 'Fictional log in [%s]\n' "$folder" > "$notebook/$folder/Shared.md"
+done
+awk 'BEGIN { for (i = 1; i <= 300; i++) print "Fictional seed log entry", i }' >> "$notebook/Projects/Atlas/種.md"
+cp -R "$notebook" "$trial/Before"
+target/debug/rkn list "$notebook"
+target/debug/rkn read "$notebook" 'Projects/Atlas/種.md'
+```
+
+1. Open `Notebook`. Verify **All notes** matches the CLI listing order,
+   focus lands on the first note, and the reader waits for a selection.
+   Use Tab or Shift+Tab and Enter to activate **Browse folders**, **Projects/**,
+   **Atlas/** and `種.md`. Verify each folder transition focuses the new
+   location, **Projects/** shows **Atlas/**, and **Atlas/** shows the seed log.
+   Compare Source with CLI read output and verify the nested note has no
+   **Edit Source** action.
+2. Scroll down in Source. Use **Up**, **Show containing folder**, and **All
+   notes**. Verify the source, scroll position and selection survive, and the
+   current note is marked when visible. At the root, verify there is no **Up**
+   action. Check that `A/`, `AB/`, `A /` and `%20/` each show only their own
+   `Shared.md`, with exact spelling and distinct contents. `Empty folder/`
+   should be absent because it has no listed notes.
+3. With a folder displayed, cancel the picker and verify location, note and
+   scroll survive. Confirm a new selection and verify it starts in **All
+   notes**. Check keyboard focus and accessible names in both themes at
+   1040 × 680 and 550 × 370, including wrapped locations, focus outlines and
+   the full paths announced for folder and note buttons. Compare the fixture
+   with its snapshot using `diff -r "$trial/Before" "$notebook"`.
+4. Repeat the partial inspection and replaced-root cases from the smoke test
+   while browsing folders. Verify the warning persists during browsing and
+   an invalidated note read or failed replacement clears the previous paths.
+   With a root draft active, verify folder actions and note switches are
+   disabled and the draft remains bound to its original note. Discard the draft.
+5. Once desktop search and verified source navigation are integrated, search
+   from a folder for a note in a sibling folder. Verify **Show source** and
+   **Back** preserve the evidence, query, selection and scroll.
+
 ## Explicit source save
 
 Repeat on macOS and Fedora after building and launching the desktop binary

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef } from "vue";
 import NoteReader from "./NoteReader.vue";
-import { pathGroups } from "./reader";
+import { notebookFolders, pathGroups } from "./reader";
 import { chooseNotebook, readNote, saveNote, type Note, type Notebook } from "./notebook";
 
 import { editableSource, exactSource } from "./source-edit";
@@ -18,7 +18,14 @@ const mode = ref<"read" | "source">("read");
 const openButton = ref<HTMLButtonElement | null>(null);
 const notesNav = ref<HTMLElement | null>(null);
 const reader = ref<HTMLElement | null>(null);
+const folderPath = ref<string | null>(null);
+const locationHeading = ref<HTMLElement | null>(null);
 const groups = computed(() => pathGroups(notebook.value?.paths ?? []));
+const folders = computed(() => notebookFolders(notebook.value?.paths ?? []));
+const folder = computed(() => folderPath.value === null ? undefined : folders.value.get(folderPath.value));
+const visibleGroups = computed(() => folder.value
+  ? [{ parent: folderPath.value, notes: folder.value.notes }]
+  : groups.value);
 const breadcrumbs = computed(() => selectedPath.value?.split("/") ?? []);
 
 interface Draft {
@@ -100,15 +107,19 @@ function finishEdit(message: string) {
   closeBlocked.value = false;
   saveStatus.value = message;
   void nextTick(() => {
-    if (!draft.value) (editButton.value ?? reader.value)?.focus();
+    if (notebook.value && !draft.value) (editButton.value ?? reader.value)?.focus();
   });
 }
 
 function discard() {
   if (!draft.value || saving.value || recovering.value) return;
-  if (external.value) note.value = external.value;
-  else if (draft.value.result) note.value = null;
+  const invalidated = draft.value.result === "invalidated";
+  if (!invalidated) {
+    if (external.value) note.value = external.value;
+    else if (draft.value.result) clearNote();
+  }
   finishEdit("");
+  if (invalidated) return invalidateNotebook();
 }
 
 const acknowledgementTimeoutMs = 10_000;
@@ -218,6 +229,31 @@ function clearNote() {
   saveStatus.value = "";
 }
 
+async function invalidateNotebook() {
+  clearNote();
+  folderPath.value = null;
+  notebook.value = null;
+  notebookError.value = "unavailable";
+  const invalidation = readRequest;
+  await nextTick();
+  if (!choosing.value && invalidation === readRequest) openButton.value?.focus();
+}
+
+async function showFolder(path: string | null) {
+  const current = notebook.value;
+  if (!current || choosing.value || draft.value || (path !== null && !folders.value.has(path))) return;
+  folderPath.value = path;
+  await nextTick();
+  if (notebook.value === current && folderPath.value === path && !choosing.value && !draft.value) {
+    locationHeading.value?.focus();
+  }
+}
+
+function revealContainingFolder() {
+  const path = selectedPath.value;
+  if (path !== null) return showFolder(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
+}
+
 async function choose() {
   if (choosing.value || draft.value) return;
   const request = ++chooseRequest;
@@ -228,6 +264,7 @@ async function choose() {
     const selection = await chooseNotebook();
     if (request !== chooseRequest || selection === null) return;
     clearNote();
+    folderPath.value = null;
     notebook.value = selection;
     readOrder = 0;
     notebookError.value = null;
@@ -235,6 +272,7 @@ async function choose() {
   } catch (error) {
     if (request !== chooseRequest) return;
     clearNote();
+    folderPath.value = null;
     notebook.value = null;
     notebookError.value = error === "notebook_changed" ? "unavailable" : "open";
   } finally {
@@ -275,12 +313,7 @@ async function open(path: string) {
   } catch (error) {
     if (!isCurrent()) return;
     if (error === "notebook_changed" || error === "inactive_session") {
-      clearNote();
-      notebook.value = null;
-      notebookError.value = "unavailable";
-      const invalidation = readRequest;
-      await nextTick();
-      if (!choosing.value && invalidation === readRequest) openButton.value?.focus();
+      await invalidateNotebook();
     } else {
       noteError.value = "Could not read this note.";
     }
@@ -326,24 +359,48 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
       <p class="muted" role="status">{{ choosing ? 'Opening Notebook…' : 'Works offline' }}</p>
     </div>
     <div v-else :key="notebook.session" class="notebook">
-      <nav ref="notesNav" :aria-label="'Notes in ' + notebook.label"
+      <nav :aria-label="'Notes in ' + notebook.label"
         :aria-describedby="draft ? 'note-switch-hint' : undefined">
         <h2 class="path-label"><bdi>{{ notebook.label }}</bdi></h2>
         <p v-if="draft" id="note-switch-hint" class="muted">{{ noteSwitchHint }}</p>
         <p v-if="notebook.diagnosticCount" class="warning" role="status">
           <strong>Partial inspection.</strong> Entries skipped: {{ notebook.diagnosticCount }}.
         </p>
-        <template v-for="group in groups" :key="group.notes[0]?.path">
-          <h3 class="group-label path-label"><bdi v-if="group.parent">{{ group.parent }}/</bdi><span v-else>Notebook root</span></h3>
-          <ul class="note-list" role="list">
-            <li v-for="entry in group.notes" :key="entry.path">
-              <button type="button" :aria-current="selectedPath === entry.path ? 'true' : undefined"
-                :aria-label="entry.path" :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="open(entry.path)">
-                <bdi class="path-label">{{ entry.name }}</bdi>
-              </button>
-            </li>
-          </ul>
-        </template>
+        <div class="folder-controls" role="group" aria-label="Folder navigation">
+          <button v-if="folder" type="button" class="control" :aria-disabled="choosing || !!draft"
+            :disabled="!!draft" @click="showFolder(null)">All notes</button>
+          <button v-else type="button" class="control" :aria-disabled="choosing || !!draft"
+            :disabled="!!draft" @click="showFolder('')">Browse folders</button>
+          <button v-if="folder && folderPath" type="button" class="control" aria-label="Up to parent folder"
+            :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="showFolder(folder.parent)">Up</button>
+          <button v-if="selectedPath !== null" type="button" class="control"
+            :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="revealContainingFolder">Show containing folder</button>
+        </div>
+        <h3 ref="locationHeading" class="sidebar-location path-label" tabindex="-1">
+          <bdi v-if="folderPath">{{ folderPath }}/</bdi>
+          <span v-else>{{ folder ? 'Notebook root' : 'All notes' }}</span>
+        </h3>
+        <ul v-if="folder?.children.length" class="note-list" role="list" aria-label="Child folders">
+          <li v-for="child in folder.children" :key="child.path">
+            <button type="button" :aria-label="'Open folder ' + child.path + '/'" :aria-disabled="choosing || !!draft"
+              :disabled="!!draft" @click="showFolder(child.path)">
+              <bdi class="path-label">{{ child.name }}/</bdi>
+            </button>
+          </li>
+        </ul>
+        <div ref="notesNav">
+          <template v-for="group in visibleGroups" :key="group.notes[0]?.path">
+            <h4 v-if="!folder" class="group-label path-label"><bdi v-if="group.parent">{{ group.parent }}/</bdi><span v-else>Notebook root</span></h4>
+            <ul v-if="group.notes.length" class="note-list" role="list">
+              <li v-for="entry in group.notes" :key="entry.path">
+                <button type="button" :aria-current="selectedPath === entry.path ? 'true' : undefined"
+                  :aria-label="entry.path" :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="open(entry.path)">
+                  <bdi class="path-label">{{ entry.name }}</bdi>
+                </button>
+              </li>
+            </ul>
+          </template>
+        </div>
       </nav>
       <section ref="reader" class="reading-pane" tabindex="0" aria-label="Note contents">
         <div class="reading-column">

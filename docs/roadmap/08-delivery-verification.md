@@ -111,6 +111,7 @@ IDs, relative backlinks, and independent index rebuilds on macOS arm64.
 
 - **Deliverable** · Start with offline Notebook opening and reading. Qualify one shared Rust save against stale writes and uncertain outcomes before expanding to the full Tauri editor, tabs and split panes, Markdown round-trip and external changes. Deliver scoped search, backlinks and evidence navigation before advanced query UI. Qualify Linux/macOS first.
 - **Advancement evidence** · Pass E1 on Linux and macOS first. Record startup, memory and latency baselines. Run Windows qualification near the end of v0.1.
+- **Progress** · The desktop sidebar can browse folders from the active Notebook listing and reveal the selected note's folder. Fedora and macOS WebView qualification is tracked in the [desktop checklist](../manual-tests/desktop-notebook.md#read-only-folder-navigation).
 
 [Desktop client](01-architecture.md#desktop-client) · [Markdown editing](04-editor-ink-audio.md#editing-markdown) · [Scoped search](05-search-relationships.md#searching-a-notebook-or-workspace)
 

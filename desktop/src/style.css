@@ -102,6 +102,17 @@ main.has-notebook { overflow: hidden; }
 .reading-column { max-width: 68ch; margin-inline: auto; }
 .path-label { white-space: break-spaces; overflow-wrap: anywhere; }
 
+.folder-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-block: .75rem;
+}
+
+.sidebar-location { margin-block: 0 .35rem; font-size: .95rem; }
+.sidebar-location:focus { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+.note-list[aria-label="Child folders"] { margin-block-end: .35rem; }
+
 .group-label {
   margin: 1.1rem 0 .25rem;
   color: var(--text-muted);
@@ -224,7 +235,7 @@ pre code { font: inherit; }
 }
 
 @media (forced-colors: active) {
-  :focus-visible { outline-color: Highlight; }
+  :focus-visible, .sidebar-location:focus { outline-color: Highlight; }
   .note-list button[aria-current="true"] { border-inline-start-color: Highlight; }
 }
 
