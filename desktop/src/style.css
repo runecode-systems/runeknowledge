@@ -1,40 +1,18 @@
 :root {
-  color-scheme: light dark;
   font-family: system-ui, sans-serif;
-  --canvas: #F4EDDF;
-  --panel: #E8DFCE;
-  --ink: #202938;
-  --muted: #565B63;
-  --accent: #91382C;
-  --paper: #FFF8EF;
-  --selected: #EAD5C8;
-  --border: #81766A;
-  background: var(--canvas);
-  color: var(--ink);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #181F2D;
-    --panel: #202B3D;
-    --ink: #F3EAD9;
-    --muted: #B7B5BC;
-    --accent: #F1A289;
-    --paper: #281C22;
-    --selected: #3B2D37;
-    --border: #838B9B;
-  }
+  background: var(--surface-canvas);
+  color: var(--text);
 }
 
 * { box-sizing: border-box; }
 body { margin: 0; }
 button { font: inherit; cursor: pointer; }
 button[aria-disabled="true"] { cursor: progress; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 h1, h2, h3 { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: 1.15rem; }
 h2 { font-size: 1.1rem; }
-.muted { color: var(--muted); }
+.muted { color: var(--text-muted); }
 
 #app {
   display: flex;
@@ -72,9 +50,9 @@ main.has-notebook { overflow: hidden; }
 }
 
 .primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--paper);
+  border-color: var(--primary-fill);
+  background: var(--primary-fill);
+  color: var(--primary-text);
 }
 
 .primary:hover, .control:hover { text-decoration: underline; }
@@ -115,7 +93,7 @@ main.has-notebook { overflow: hidden; }
 }
 
 .notebook nav {
-  background: var(--panel);
+  background: var(--surface-sidebar);
   border-inline-end: 1px solid var(--border);
 }
 
@@ -125,7 +103,7 @@ main.has-notebook { overflow: hidden; }
 
 .group-label {
   margin: 1.1rem 0 .25rem;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: .875rem;
 }
 
@@ -142,7 +120,7 @@ main.has-notebook { overflow: hidden; }
   min-height: 2rem;
   padding: .35rem .55rem;
   text-align: start;
-  color: var(--ink);
+  color: var(--text);
   background: transparent;
   border: 1px solid transparent;
   border-radius: .2rem;
@@ -151,16 +129,16 @@ main.has-notebook { overflow: hidden; }
 .note-list button:hover { text-decoration: underline; }
 
 .note-list button[aria-current="true"] {
-  background: var(--selected);
-  border-inline-start: .25rem solid var(--accent);
+  background: var(--surface-selected);
+  border-inline-start: .25rem solid var(--selection-marker);
   padding-inline-start: calc(.55rem + 1px - .25rem);
   font-weight: 700;
 }
 
 .warning {
   padding: .55rem .7rem;
-  border-inline-start: .2rem solid var(--accent);
-  background: var(--paper);
+  border-inline-start: .2rem solid var(--border);
+  background: var(--surface-inset);
   line-height: 1.45;
 }
 
@@ -168,7 +146,7 @@ main.has-notebook { overflow: hidden; }
   display: flex;
   flex-wrap: wrap;
   gap: .15rem .45rem;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: .875rem;
 }
 
@@ -182,11 +160,10 @@ main.has-notebook { overflow: hidden; }
   margin-block: .85rem 1.3rem;
 }
 
-.control { background: var(--paper); color: var(--ink); }
+.control { background: transparent; color: var(--text); }
 
 .control[aria-pressed="true"] {
-  background: var(--selected);
-  color: var(--accent);
+  background: var(--surface-selected);
   text-decoration: underline;
   text-decoration-thickness: .15em;
   text-underline-offset: .23em;
@@ -212,7 +189,7 @@ main.has-notebook { overflow: hidden; }
 .prose blockquote {
   margin-inline: 0;
   padding-inline-start: .85em;
-  border-inline-start: .2rem solid var(--accent);
+  border-inline-start: .2rem solid var(--border);
 }
 
 pre {
@@ -225,8 +202,8 @@ pre {
   user-select: text;
   border: 1px solid var(--border);
   border-radius: .25rem;
-  background: var(--paper);
-  color: var(--ink);
+  background: var(--surface-inset);
+  color: var(--text);
   font: .93rem/1.6 ui-monospace, monospace;
 }
 

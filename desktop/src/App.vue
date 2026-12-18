@@ -122,7 +122,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
   <header v-if="notebook" class="toolbar">
     <h1>RuneKnowledge</h1>
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
-    <button ref="openButton" class="primary" type="button" :aria-disabled="choosing" @click="choose">Open Notebook</button>
+    <button ref="openButton" class="control" type="button" :aria-disabled="choosing" @click="choose">Open Notebook</button>
   </header>
   <main :class="{ 'has-notebook': notebook }">
     <div v-if="!notebook" class="welcome">

@@ -60,6 +60,8 @@ Baseline. Tauri 2, Vue 3, strict TypeScript, Vite, native CSS and a small design
 
 First make opening and reading an existing Notebook understandable offline. Then qualify one shared Rust save before expanding into the full editor. Bind the save to its originating destination, expected revision and full original bytes. Reject stale writes, preserve bytes outside the edit and reread canonical Markdown before retrying an uncertain outcome.
 
+Before 1.0, add an appearance picker with System as the default and several built-in presets across light and dark variants. If time permits, add a design-your-own palette using the same semantic color roles. Provide a preview and a reset to a built-in preset. Check text, controls and focus indicators for contrast, preserve state cues beyond color, and retain a legible preset if a custom palette fails those checks.
+
 For the full editor, prototype CodeMirror 6 as the editor foundation. Use editor decorations and widgets to replace visible embeds with interactive surfaces while the underlying document stays readable as text. Keep a source view, keyboard-accessible command palette, folder tree, recent notes, split panes, search, backlinks and a clear save indicator.
 
 Give each pane a separate view identity. Tie pending writes to collection, note, block, source revision and anchor. Switching focus, dragging a tab or closing a pane cannot redirect a pending save. Mark a dirty tab before closing. Offer resume, save or discard for recoverable drafts.
