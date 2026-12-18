@@ -171,3 +171,41 @@ printf '%s\n' "$notebook"
    place. Use an IME and check that Save is disabled during composition.
    Confirm that **Discard changes** exits the draft. Verify that a clean
    window can close and that macOS **Quit** exits with a clean window.
+
+## Literal search and Show source
+
+Run on Fedora and macOS with the embedded desktop build and CLI from the same
+revision. Start with a fresh disposable copy of `examples` as above. Add the
+long-note fixture from step 3 before opening it. Record the revision, OS and
+WebView, and keep an untouched copy for a recursive diff.
+
+```sh
+target/debug/rkn --version  # rkn 0.0.3
+target/debug/rkn search "$trial/Notebook" Friday
+target/debug/rkn search "$trial/Notebook" 'Lantern 300'
+cp -R "$trial/Notebook" "$trial/Search baseline"
+```
+
+1. Tab to **Search this Notebook** and press Enter with `Friday` entered.
+   Compare the two paths, one-based lines and excerpts with the CLI. Follow
+   both **Show source** buttons. Each must select Source and focus and reveal
+   the exact line. **Back to results** restores the submitted query, the rows,
+   scroll position and focus on the activated result. Repeat with
+   `Lantern 300` near the end of the long note. Try `friday` and an empty query
+   and check the respective no-match and phrase-validation messages.
+2. Search `Friday` again. Append a line to one matching file from the terminal,
+   outside the excerpt. Its old **Show source** must report changed source
+   and leave the results visible. Use **Search again**, then open the updated
+   result. Restore the intentionally edited file from the baseline.
+3. Start a search and open another Notebook while it runs. No old rows or
+   source may appear in the replacement. Repeat with picker cancellation and
+   verify the original session survives. Search the partial fixture with an
+   invalid UTF-8 note and verify **Search incomplete** even with zero results.
+   Add a matching Markdown path after opening a clean Notebook and verify that
+   it stays out of results until reopened.
+4. From a root-level result, start editing and check that Search and Back are
+   disabled. Repeat during IME composition and during the external-change
+   save and reread steps above. Verify that the draft and existing close
+   guards still work. Use a separate copy for deliberate saves.
+5. Run `diff -r "$trial/Search baseline" "$trial/Notebook"` after undoing
+   deliberate fixture changes. Search and navigation should leave no diff.

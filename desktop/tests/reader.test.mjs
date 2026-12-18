@@ -153,7 +153,13 @@ function mount() {
       tag, text, children: [], props: {},
       focus() { focused = this; },
       scrollIntoView(options) { this.revealOptions = options; },
-      querySelector(name) { return [...descendants(this)].find(child => child.tag === name); },
+      querySelector(selector) {
+        return [...descendants(this)].find(child => {
+          if (selector === "[data-source-line]") return "data-source-line" in child.props;
+          if (selector === '[aria-current="true"]') return child.props["aria-current"] === "true";
+          return child.tag === selector;
+        });
+      },
     });
   }
   function remove(child) {
@@ -189,6 +195,12 @@ function mount() {
   const nodes = () => [...descendants(root)];
   return {
     calls, nodes,
+    submitSearch(phrase) {
+      if (phrase !== undefined) {
+        nodes().find(node => node.tag === "input").props.onInput({ target: { value: phrase } });
+      }
+      return nodes().find(node => node.tag === "form").props.onSubmit({ preventDefault() {} });
+    },
     protectClose() { return app._instance.exposed.protectClose(); },
     get focused() { return focused; },
     button(label) {
@@ -414,6 +426,8 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   await ui.button("Save").props.onClick();
   await ui.button("B.md").props.onClick();
   await ui.button("Open Notebook").props.onClick();
+  assert.equal(ui.button("Search").props.disabled, true);
+  await ui.submitSearch("blocked during composition");
   assert.equal(ui.calls.length, 0);
   assert.equal(ui.protectClose(), true);
 
@@ -421,6 +435,7 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   const pending = ui.button("Save").props.onClick();
   await ui.button("Save").props.onClick();
   await ui.button("Discard changes").props.onClick();
+  await ui.submitSearch("blocked during Save");
   assert.equal(ui.calls.length, 1);
   const save = ui.calls.shift();
   assert.equal(save.command, "save_note");
@@ -483,6 +498,8 @@ test("missing acknowledgement times out and ignores a late reply during recovery
   await ui.button("Save").props.onClick();
   assert.equal(ui.calls.length, 0);
 
+  await ui.submitSearch("blocked during uncertain save");
+  assert.equal(ui.calls.length, 0);
   const busyRead = ui.button("Reread original note").props.onClick();
   ui.calls.shift().reject("picker_busy");
   await busyRead;
@@ -490,6 +507,7 @@ test("missing acknowledgement times out and ignores a late reply during recovery
 
   const reread = ui.button("Reread original note").props.onClick();
   const recovery = ui.calls.shift();
+  await ui.submitSearch("blocked during recovery");
   lost.resolve({ ...lost.args, outcome: "committed" });
   await nextTick();
   assert.equal(ui.calls.length, 0);
@@ -505,7 +523,7 @@ test("missing acknowledgement times out and ignores a late reply during recovery
   assert.equal(ui.button("Save").props.disabled, false);
 });
 
-test("stale and invalidated saves retain the draft and block overwrite", async t => {
+test("stale saves retain the draft and block overwrite", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
   const otherPath = "Nested/Child.md";
@@ -546,11 +564,6 @@ test("stale and invalidated saves retain the draft and block overwrite", async t
   assert.equal(editing.props.value, "draft");
   assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
 
-  const failing = ui.button("Reread original note").props.onClick();
-  ui.calls.shift().reject("inactive_session");
-  await failing;
-  assert.equal(ui.button("Save").props.disabled, true);
-  assert.equal(editing.props.value, "draft");
   assert.equal(ui.protectClose(), true);
   await ui.button("Discard changes").props.onClick();
   await nextTick();
@@ -558,7 +571,8 @@ test("stale and invalidated saves retain the draft and block overwrite", async t
   assert.ok(!ui.nodes().includes(hint));
   assert.equal(child.props.disabled, false);
   assert.equal(child.props["aria-disabled"], false);
-  assert.ok(ui.focused === ui.nodes().find(node => node.tag === "section"), "discard restores reader focus");
+  assert.equal(ui.focused, ui.button("Edit Source"));
+  assert.ok(ui.nodes().some(node => node.text === "external"));
 });
 
 test("durability warning survives a canonical reread of the submitted bytes", async t => {
@@ -578,4 +592,230 @@ test("durability warning survives a canonical reread of the submitted bytes", as
   assert.ok(ui.nodes().some(node => node.props.role === "status"
     && node.text.includes("Durability is unconfirmed") && node.text.includes("present on disk")));
   assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
+});
+
+const hit = (path, line, excerpt = "Friday <script>") => ({ path, line, excerpt });
+const searchReply = (call, hits, flags = {}) => ({
+  session: call.args.session, generation: call.args.order, hits,
+  incomplete: false, truncated: false, ...flags,
+});
+const sourceReply = (call, row, content, revision = null) => ({
+  ...call.args, path: row.path, line: row.line, content, revision, sameBase: false,
+});
+const sourceLabel = row => `Show source: ${row.path}, line ${row.line}`;
+
+for (const recoveryError of [null, "notebook_changed", "inactive_session"]) {
+  test(`Show source revokes cached results on ${recoveryError ?? "invalidated save"}`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const row = hit("A.md", 1, "revoked excerpt");
+    const picking = ui.button("Open Notebook").props.onClick();
+    ui.calls.shift().resolve(selection("1", [row.path, "B.md"]));
+    await picking;
+
+    const lateSearch = ui.submitSearch("older phrase");
+    const oldSearch = ui.calls.shift();
+    const searching = ui.submitSearch("current phrase");
+    const search = ui.calls.shift();
+    search.resolve(searchReply(search, [row]));
+    await searching;
+
+    const show = ui.button(sourceLabel(row));
+    const lateSource = show.props.onClick();
+    const oldSource = ui.calls.shift();
+    const opening = show.props.onClick();
+    const open = ui.calls.shift();
+    open.resolve(sourceReply(open, row, "cached original", "editable"));
+    await opening;
+    await ui.button("Edit Source").props.onClick();
+    const editing = ui.nodes().find(node => node.tag === "textarea");
+    editing.props.onInput({ target: { value: "keep this draft" } });
+    const back = ui.button("Back to results");
+    assert.equal(back.props.disabled, true);
+
+    const saving = ui.button("Save").props.onClick();
+    const save = ui.calls.shift();
+    save.resolve({ ...save.args, outcome: recoveryError ? "stale" : "invalidated" });
+    await saving;
+    if (recoveryError) {
+      const reread = ui.button("Reread original note");
+      const comparing = reread.props.onClick();
+      ui.calls.shift().resolve({ session: "1", path: row.path, content: "cached external" });
+      await comparing;
+      assert.ok(ui.nodes().some(node => node.text === "cached external"));
+      const failing = reread.props.onClick();
+      ui.calls.shift().reject(recoveryError);
+      await failing;
+    }
+
+    assert.ok(!ui.nodes().includes(back));
+    assert.equal(ui.nodes().find(node => node.tag === "input").props.value, "");
+    assert.equal(editing.props.value, "keep this draft");
+    assert.equal(editing.props.readonly, false);
+    assert.equal(ui.focused, editing);
+    assert.equal(ui.button("Open Notebook").props.disabled, true);
+    assert.equal(ui.button("B.md").props.disabled, true);
+    assert.equal(ui.button("Save").props.disabled, true);
+    assert.equal(ui.protectClose(), true);
+    await nextTick();
+    assert.ok(ui.nodes().some(node => node.text.includes("copy your draft")));
+    assert.ok(ui.nodes().every(node => node.tag !== "pre"));
+
+    oldSearch.resolve(searchReply(oldSearch, [row]));
+    oldSource.resolve(sourceReply(oldSource, row, "late original"));
+    await Promise.all([lateSearch, lateSource]);
+    await back.props.onClick();
+    assert.ok(ui.nodes().includes(editing));
+    assert.ok(ui.nodes().every(node => node.text !== row.excerpt && node.tag !== "pre"));
+
+    ui.button("Discard changes").props.onClick();
+    await nextTick();
+    assert.equal(ui.protectClose(), false);
+    assert.equal(ui.focused, ui.button("Open Notebook"));
+    assert.ok(ui.nodes().some(node => node.text === "Notebook unavailable"));
+    await back.props.onClick();
+    assert.ok(ui.nodes().every(node => !["pre", "nav", "textarea", "input"].includes(node.tag)
+      && node.text !== row.excerpt && node.text !== "Back to results"));
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("search form, exact source focus and scroll, and Back preserve results and bytes", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("Nested/種.md", 203);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("scope", [row.path]));
+  await picking;
+  assert.ok(ui.nodes().some(node => node.tag === "label" && node.text === "Search this Notebook"));
+
+  // Form submission is the native Enter-key path.
+  const searching = ui.submitSearch(" Friday ");
+  const search = ui.calls.shift();
+  assert.equal(search.command, "search_notebook");
+  assert.deepEqual(search.args, { session: "scope", order: search.args.order, phrase: " Friday " });
+  search.resolve(searchReply(search, [row]));
+  await searching;
+  assert.ok(ui.nodes().some(node => node.text === row.excerpt));
+  assert.ok(ui.nodes().every(node => node.tag !== "script"));
+  const reader = ui.nodes().find(node => node.tag === "section");
+  reader.scrollTop = 83;
+  const show = ui.button(sourceLabel(row));
+  show.focus();
+  const opening = show.props.onClick();
+  const open = ui.calls.shift();
+  assert.equal(open.command, "show_source");
+  assert.deepEqual(open.args, { session: "scope", generation: search.args.order, ordinal: 0, order: 1 });
+  const before = "\uFEFFheading\r\n" + "Earlier\n".repeat(201);
+  const line = "Standalone\r Friday ";
+  const content = before + line;
+  open.resolve(sourceReply(open, row, content));
+  await opening;
+  assert.equal(ui.button("Source").props["aria-pressed"], true);
+  const target = ui.focused;
+  assert.equal(target.text, line);
+  assert.equal(target.props.tabindex, "-1");
+  assert.deepEqual(target.revealOptions, { block: "center" });
+  const pre = ui.nodes().find(node => node.tag === "pre");
+  assert.equal(pre.children.map(node => node.text).join(""), content);
+
+  reader.scrollTop = 1700;
+  ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
+  await ui.button("Back to results").props.onClick();
+  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, " Friday ");
+  assert.equal(ui.focused, ui.button(sourceLabel(row)));
+  assert.equal(ui.focused.props["aria-current"], "true");
+  assert.equal(reader.scrollTop, 83);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("stale results offer explicit refresh and expired search and source replies are ignored", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("A.md", 2);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("old", ["A.md", "B.md"]));
+  await picking;
+
+  const older = ui.submitSearch("older");
+  const oldSearch = ui.calls.shift();
+  const current = ui.submitSearch("Friday");
+  const newSearch = ui.calls.shift();
+  newSearch.resolve(searchReply(newSearch, [row]));
+  await current;
+  oldSearch.resolve(searchReply(oldSearch, [hit("B.md", 1)]));
+  await older;
+  assert.ok(ui.button(sourceLabel(row)));
+
+  const denied = ui.button(sourceLabel(row)).props.onClick();
+  ui.calls.shift().reject("source_changed");
+  await denied;
+  assert.ok(ui.nodes().some(node => node.props.role === "alert" && node.text.includes("source changed")));
+  assert.ok(!ui.nodes().some(node => node.tag === "pre"));
+
+  const refresh = ui.button("Search again").props.onClick();
+  const refreshed = ui.calls.shift();
+  assert.equal(refreshed.args.phrase, "Friday");
+  refreshed.resolve(searchReply(refreshed, [row]));
+  await refresh;
+  const pending = ui.button(sourceLabel(row)).props.onClick();
+  const oldSource = ui.calls.shift();
+  const read = ui.button("B.md").props.onClick();
+  const note = ui.calls.shift();
+  note.resolve({ session: "old", path: "B.md", content: "ordinary note" });
+  await read;
+  oldSource.resolve(sourceReply(oldSource, row, "A\nFriday"));
+  await pending;
+  assert.ok(ui.nodes().some(node => node.text === "ordinary note"));
+  assert.ok(ui.nodes().every(node => !("data-source-line" in node.props)));
+
+  const late = ui.submitSearch("old session");
+  const lateSearch = ui.calls.shift();
+  const replacement = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("new", ["A.md"]));
+  await replacement;
+  lateSearch.resolve(searchReply(lateSearch, [row]));
+  await late;
+  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, "");
+  assert.ok(ui.nodes().every(node => node.props["aria-label"] !== sourceLabel(row)));
+});
+
+test("search distinguishes incomplete and empty, and Back is blocked throughout a draft", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", ["A.md"]));
+  await picking;
+  for (const incomplete of [false, true]) {
+    const searching = ui.submitSearch("Friday");
+    const lookup = ui.calls.shift();
+    lookup.resolve(searchReply(lookup, [], { incomplete, truncated: incomplete }));
+    await searching;
+    assert.ok(ui.nodes().some(node => node.text === (incomplete
+      ? "No matches could be shown." : "No matches in this Notebook.")));
+    assert.equal(ui.nodes().some(node => node.text.includes("Search incomplete.")), incomplete);
+    assert.equal(ui.nodes().some(node => node.text.includes("More matches exist.")), incomplete);
+  }
+  const searching = ui.submitSearch("Friday");
+  const lookup = ui.calls.shift();
+  const row = hit("A.md", 2);
+  lookup.resolve(searchReply(lookup, [row]));
+  await searching;
+  const opening = ui.button(sourceLabel(row)).props.onClick();
+  const open = ui.calls.shift();
+  open.resolve(sourceReply(open, row, "heading\r\nFriday\r\nlast", "editable"));
+  await opening;
+  assert.equal(ui.focused.text, "Friday");
+  assert.equal(ui.nodes().find(node => node.tag === "pre").children.map(node => node.text).join(""),
+    "heading\r\nFriday\r\nlast");
+  await ui.button("Edit Source").props.onClick();
+  assert.equal(ui.button("Back to results").props.disabled, true);
+  await ui.button("Back to results").props.onClick();
+  await ui.submitSearch();
+  assert.equal(ui.calls.length, 0);
+  assert.ok(ui.nodes().some(node => node.tag === "textarea"));
+  await ui.button("Cancel").props.onClick();
+  assert.ok(ui.nodes().every(node => !("data-source-line" in node.props)));
+  await ui.button("Back to results").props.onClick();
+  assert.equal(ui.focused, ui.button(sourceLabel(row)));
 });

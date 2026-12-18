@@ -1,7 +1,14 @@
-use crate::{Error, ListDiagnostic, inspect};
+use crate::{
+    EditableSource, Error, ListDiagnostic, Notebook, inspect, relative_path, same_generation,
+    same_identity,
+};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fs::{File, Metadata};
+use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 const MAX_PHRASE_BYTES: usize = 96;
 pub(crate) const MAX_HITS: usize = 50;
@@ -9,7 +16,7 @@ const MAX_EXCERPT_BYTES: usize = 160;
 const BEFORE_BYTES: usize = 24;
 const OMISSION: char = '…';
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub path: String,
     pub line: usize,
@@ -36,6 +43,152 @@ pub fn search(root: &Path, phrase: &OsStr) -> Result<SearchResults, Error> {
         Ok(())
     })?;
     Ok(results)
+}
+
+// Bound each read, total input and the bytes kept for verified source navigation.
+const NOTE_BYTES: usize = 8 * 1024 * 1024;
+const INPUT_BYTES: usize = 128 * 1024 * 1024;
+const RETAINED_BYTES: usize = 16 * 1024 * 1024;
+
+pub struct ListedSearch {
+    pub hits: Vec<SearchHit>,
+    pub truncated: bool,
+    pub incomplete: bool,
+    pub sources: BTreeMap<String, Arc<SearchSource>>,
+}
+
+pub struct SearchSource {
+    // Keep the inode pinned even if the note is deleted or replaced.
+    file: File,
+    metadata: Metadata,
+    contents: String,
+}
+
+/// Search the sorted paths returned by a prior listing of the pinned Notebook.
+pub fn search_listed(
+    root: &Path,
+    directory: &File,
+    paths: &[String],
+    phrase: &str,
+) -> Result<ListedSearch, Error> {
+    let phrase = validate_phrase(OsStr::new(phrase))?;
+    search_paths(root, directory, paths, phrase, RETAINED_BYTES)
+}
+
+fn search_paths(
+    root: &Path,
+    directory: &File,
+    paths: &[String],
+    phrase: &str,
+    mut retained: usize,
+) -> Result<ListedSearch, Error> {
+    if paths.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(Error::Invalid("expected sorted, unique Notebook paths"));
+    }
+    let notebook = Notebook {
+        root: root.to_owned(),
+        directory: directory.try_clone()?,
+    };
+    notebook.check_inspection_root()?;
+    let mut input = INPUT_BYTES;
+    let mut results = SearchResults::default();
+    let mut incomplete = false;
+    let mut sources = BTreeMap::new();
+    for path in paths {
+        let Ok(source) = SearchSource::capture(&notebook, path, &mut input) else {
+            incomplete = true;
+            continue;
+        };
+        let previous = results.hits.len();
+        results.scan(path, &source.contents, phrase);
+        if results.hits.len() > previous {
+            if let Some(remaining) = retained.checked_sub(source.contents.len()) {
+                retained = remaining;
+                sources.insert(path.clone(), Arc::new(source));
+            } else {
+                incomplete = true;
+            }
+        }
+    }
+    notebook.check_inspection_root()?;
+    // Rows without a verification snapshot cannot authorize source navigation.
+    results.hits.retain(|hit| sources.contains_key(&hit.path));
+    Ok(ListedSearch {
+        hits: results.hits,
+        truncated: results.truncated,
+        incomplete,
+        sources,
+    })
+}
+
+impl SearchSource {
+    fn capture(notebook: &Notebook, path: &str, input: &mut usize) -> Result<Self, Error> {
+        relative_path(OsStr::new(path))?;
+        let name = Path::new(path);
+        if name.extension() != Some(OsStr::new("md")) || path.chars().any(unsafe_for_output) {
+            return Err(Error::Invalid(
+                "expected a terminal-safe relative Markdown path",
+            ));
+        }
+        let target = notebook.root.join(name);
+        let (mut file, metadata) = notebook.open_note(&target)?;
+        let size = usize::try_from(metadata.len())
+            .ok()
+            .filter(|size| *size <= NOTE_BYTES && *size <= *input)
+            .ok_or(Error::Invalid("desktop search input limit exceeded"))?;
+        *input -= size;
+        let mut bytes = Vec::with_capacity(size);
+        (&mut file).take(metadata.len()).read_to_end(&mut bytes)?;
+        notebook.check_parent(&target)?;
+        if bytes.len() != size || !same_generation(&metadata, &crate::regular_metadata(&target)?) {
+            return Err(Error::Stale);
+        }
+        let contents =
+            String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+        Ok(Self {
+            file,
+            metadata,
+            contents,
+        })
+    }
+
+    /// Reread the exact result path and compare the pinned file and full UTF-8 source.
+    pub fn verify(
+        &self,
+        root: &Path,
+        directory: &File,
+        path: &str,
+        line: usize,
+        editable: bool,
+    ) -> Result<(String, Option<EditableSource>), Error> {
+        let notebook = Notebook {
+            root: root.to_owned(),
+            directory: directory.try_clone()?,
+        };
+        let mut budget = NOTE_BYTES;
+        let latest = Self::capture(&notebook, path, &mut budget)?;
+        if !same_identity(&self.metadata, &latest.metadata)
+            || self.contents != latest.contents
+            || line
+                .checked_sub(1)
+                .and_then(|index| latest.contents.lines().nth(index))
+                .is_none()
+        {
+            return Err(Error::Stale);
+        }
+        if editable
+            && let Some(source) = EditableSource::from_verified(
+                notebook,
+                path,
+                latest.file,
+                latest.metadata,
+                &latest.contents,
+            )
+        {
+            return Ok((latest.contents, Some(source)));
+        }
+        Ok((latest.contents, None))
+    }
 }
 
 pub(crate) fn validate_phrase(phrase: &OsStr) -> Result<&str, Error> {
@@ -129,6 +282,52 @@ mod index_proof;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_search_shares_cli_order_validation_excerpts_and_hit_limit() {
+        use crate::fixture::Fixture;
+        use std::fs;
+        let fixture = Fixture::new();
+        let root = &fixture.root;
+        let directory = File::open(root).unwrap();
+        let phrase = " 雪 ";
+        let first = format!("{}{}{}\r\n", "é".repeat(30), phrase, "🪴".repeat(100));
+        fs::write(root.join("A.md"), first.repeat(49)).unwrap();
+        fs::write(root.join("bad\u{202e}.md"), phrase).unwrap();
+        for lines in [1, 2] {
+            fs::write(root.join("種.md"), format!("{phrase}\n").repeat(lines)).unwrap();
+            let listing = crate::list(root).unwrap();
+            let cli = search(root, OsStr::new(phrase)).unwrap();
+            let desktop = search_listed(root, &directory, &listing.paths, phrase).unwrap();
+            assert_eq!(desktop.hits, cli.hits);
+            assert_eq!(desktop.hits.len(), 50);
+            assert_eq!(desktop.truncated, lines == 2);
+            assert_eq!(desktop.truncated, cli.truncated);
+            assert!(desktop.incomplete);
+            assert_eq!(cli.diagnostics.len(), 1);
+            assert_eq!(desktop.sources.len(), 2);
+            assert!(desktop.hits[0].excerpt.len() <= MAX_EXCERPT_BYTES);
+        }
+        for invalid in [" ", "hit\n", &"雪".repeat(33)] {
+            assert!(search(root, OsStr::new(invalid)).is_err());
+            assert!(search_listed(root, &directory, &[], invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn search_snapshot_limit_withholds_unverifiable_rows_and_reports_truncation() {
+        use crate::fixture::Fixture;
+        use std::fs;
+        let fixture = Fixture::new();
+        let root = &fixture.root;
+        let directory = File::open(root).unwrap();
+        fs::write(root.join("A.md"), "hit\n".repeat(51)).unwrap();
+        let results = search_paths(root, &directory, &["A.md".into()], "hit", 3).unwrap();
+        assert!(results.hits.is_empty());
+        assert!(results.sources.is_empty());
+        assert!(results.incomplete);
+        assert!(results.truncated);
+    }
 
     #[test]
     fn keeps_the_earliest_keys_even_when_visited_last() {

@@ -2362,14 +2362,14 @@ dependencies = [
 
 [[package]]
 name = "runeknowledge"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "runeknowledge-desktop"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "rfd",
  "runeknowledge",

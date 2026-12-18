@@ -244,3 +244,27 @@ pre code { font: inherit; }
   color: var(--text);
   font: 1rem/1.5 ui-monospace, monospace;
 }
+
+.notebook-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+.notebook-search label { flex-basis: 100%; }
+.notebook-search input {
+  flex: 1;
+  min-width: 0;
+  padding: .5rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+}
+.notebook-search input:focus-visible { outline: 2px solid var(--focus-ring); }
+.search-results li { margin-block: 1rem; }
+.search-results p { margin-block: .25rem; }
+.search-excerpt { white-space: break-spaces; overflow-wrap: anywhere; }
+[data-source-line] { background: var(--surface-selected); }

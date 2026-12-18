@@ -12,6 +12,14 @@ preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 **Source** displays the original Markdown string as selectable text. Neither
 view opens links or loads embedded files.
 
+In 0.0.3, **Search this Notebook** scans the listed Markdown paths for a
+case-sensitive literal phrase. Results show relative paths, line numbers and
+excerpts. **Show source** verifies the file identity and full contents before
+jumping. **Back to results** restores the previous query and results. Use
+**Search again** after a source change and reopen to include newly added paths.
+The desktop scan bounds individual reads to 8 MiB, total input to 128 MiB
+and navigation snapshots to 16 MiB. Skipped content is reported as incomplete.
+
 **Edit Source** and **Save** are available for existing root-level notes in a
 fully inspected Notebook. Drafts live in memory. Save preserves LF or uniform
 CRLF, the original UTF-8 BOM, and untouched whitespace. Mixed endings and
