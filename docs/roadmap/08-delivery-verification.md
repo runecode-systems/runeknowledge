@@ -109,7 +109,7 @@ IDs, relative backlinks, and independent index rebuilds on macOS arm64.
 
 ### Stage 2 Desktop
 
-- **Deliverable** · Tauri editor, tabs and split panes, backlinks, scoped search, Markdown round-trip and external changes. Qualify Linux/macOS first.
+- **Deliverable** · Start with offline Notebook opening and reading. Qualify one shared Rust save against stale writes and uncertain outcomes before expanding to the full Tauri editor, tabs and split panes, Markdown round-trip and external changes. Deliver scoped search, backlinks and evidence navigation before advanced query UI. Qualify Linux/macOS first.
 - **Advancement evidence** · Pass E1 on Linux and macOS first. Record startup, memory and latency baselines. Run Windows qualification near the end of v0.1.
 
 [Desktop client](01-architecture.md#desktop-client) · [Markdown editing](04-editor-ink-audio.md#editing-markdown) · [Scoped search](05-search-relationships.md#searching-a-notebook-or-workspace)
@@ -170,6 +170,14 @@ Search the private Notebook and then the Engineering Workspace. The first search
 ### N3 Independent operation
 
 On a clean machine without RuneContext, RuneCode, a model or a network connection, open a local Notebook, edit a note, follow a link and export the permitted files. Verify the Markdown, drawing and recording with ordinary tools. Run these checks alongside the existing desktop and multimodal tests.
+
+### Desktop usability checks
+
+Use a fictional fixture and give participants the goal without naming controls. Record completion, assistance, errors and recovery. The opening check applies to the read-only desktop slice. Run the other checks as the corresponding workflows are delivered.
+
+1. **Unassisted opening.** A first-time user opens an existing Markdown folder and reads a specified nested note offline without coaching. [Desktop checklist](../manual-tests/desktop-notebook.md)
+2. **Follow evidence and return.** A user finds a decision, follows Show source to the exact permitted passage or recording cue, and returns to the original result and reading position. [Scoped retrieval](05-search-relationships.md#v01-search-topics-and-connected-knowledge)
+3. **Clean copied Notebook offline.** On a clean offline machine, a user can read copied Markdown, follow relative links, open the original SVG and play the original audio with ordinary tools and no index. [Portable Notebook checklist](../manual-tests/portable-notebook.md)
 
 ## Acceptance register
 

@@ -5,6 +5,13 @@ selects the Notebook root. The shared Vue UI receives a folder label, an opaque
 session, the listed relative paths, and a count of skipped entries. Rust handles
 both commands and calls the existing RuneKnowledge library directly.
 
+The reader groups notes by their exact relative paths. **Read** previews
+headings, paragraphs, flat lists, quotes and fenced code. It displays inline
+syntax and frontmatter as text. Ambiguous blocks can fall back to a literal
+preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
+**Source** displays the original Markdown string as selectable text. Neither
+view opens links or loads embedded files.
+
 Use stable, trusted local folders. The adapter checks the selected directory's
 device and inode around list and read operations. The core's path-based checks
 have limits under deliberate concurrent replacement or nested mount traversal.
@@ -54,6 +61,13 @@ from the repository root with `cargo build --locked --offline --bin rkn` and
 `just quality`.
 
 ## Verification
+
+With the existing desktop dependencies available, run the headless reader
+checks from `desktop/` using Node 26.
+
+```sh
+node --test tests/reader.test.mjs
+```
 
 See the [macOS and Fedora smoke checklist](../docs/manual-tests/desktop-notebook.md).
 

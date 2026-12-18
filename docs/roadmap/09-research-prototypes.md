@@ -1,16 +1,16 @@
-# Reference projects and prototype decisions
+# UX research and prototype decisions
 
 [Roadmap](overview.md) · [Product scope](00-product-scope.md) · [Delivery and verification](08-delivery-verification.md)
 
 **Design v0.3** · Specification chapter 09
 
-Research rule. Build an independent application. Study successful workflows in existing products and measure our implementation against them. No upstream fork, feature-parity checklist or assumption that every pattern belongs in the product.
+Use realistic tasks and measure completion, errors, assistance and recovery. Give participants the goal without hinting at the steps, and observe where they stop or lose their place. [Usability benchmarking](https://www.gov.uk/service-manual/measuring-success/usability-benchmarking-a-website-or-whole-service) · [Moderated usability testing](https://userresearch.blog.gov.uk/2019/08/05/advice-for-better-moderated-usability-testing/)
 
-## v0.1 reference quality and prototype priorities
+## v0.1 experience and prototype priorities
 
-Obsidian and Notion are explicit experience benchmarks for smooth, familiar Markdown capture and review. Study live inline rendering, source mode, fast insertion, shortcuts, command menus, attachment paste/drop, split panes, tabs and autosave/undo. Benchmark the user workflow and responsiveness, then implement an independent UI. Do not treat their feature catalogs or proprietary storage representations as requirements.
+Begin with opening a Notebook and reading a nested note. Use a visible opening action, exact path context, a clear distinction between empty and partial results, and a predictable focus order. Test light and dark themes against text and control contrast targets, then check keyboard focus and reflow at small window sizes. [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
 
-Study handwriting-centric tools for both document-first and canvas-first workflows. Prototype the same note identity and shared content model in both presentations, including three collapse/preview/expand states and movable/resizable Markdown cards. Measure switches between views, preserved selection/anchor, stylus quality and replay of an earlier revision. Confirm SVG, Markdown, audio and transcript originals remain viewable outside RuneKnowledge even when enhanced views are unavailable.
+For document-first and canvas-first workflows, prototype the same note identity and shared content model in both presentations, including three collapse/preview/expand states and movable/resizable Markdown cards. Measure switches between views, preserved selection/anchor, stylus quality and replay of an earlier revision. Confirm SVG, Markdown, audio and transcript originals remain viewable outside RuneKnowledge even when enhanced views are unavailable.
 
 Prototype order. Start Linux and macOS. Keep the renderer portable, then qualify Windows near the end of v0.1. Prioritize local SQLite indexing, source portability, local scoped privacy and CLI parity. PostgreSQL, mobile, semantic retrieval, meeting provider and Rune adapter trials remain future stage work unless a narrowly scoped feasibility experiment is needed. P4 must run with recognition disabled for v0.1. Treat v1.0 readiness as a flexible outcome informed by real pre-v1.0 use.
 
@@ -24,23 +24,13 @@ Optional vocabulary. Test Recall for retrieval, Forge for synthesis, Threads for
 
 ## What to study
 
-Each row defines a comparison to run. These are research prompts. They do not certify a competing product’s behavior, license compatibility or performance.
-
-| Reference set | Task to study | Evidence to collect |
-| --- | --- | --- |
-| Obsidian, Inline Ink, VS Code | Edit a mixed note, rename its target and reopen in an ordinary editor. | Count rewritten lines, broken references and steps to repair. |
-| SilverBullet, Logseq, SiYuan, TriliumNext | Link to a block and list relevant decisions across a project. | Save a readable query. Measure how edits and moved blocks affect results. |
-| Notion, Joplin, Anytype, Outline | Publish a draft from private notes into a team library. | Check inherited access, attachments, old links and what a second identity sees. |
-| AFFiNE, Capacities, Tana | Present the same facts as a document, table and linked object. | Count duplicate data and inspect the export without the app. |
-| Notability, Goodnotes, Xournal++, Rnote | Annotate during playback. Write small letters, erase and rotate. | Capture latency, lost strokes, accidental scrolls and audio alignment. |
-| Zed, VS Code, Git | Open a large workspace and recover from concurrent changes. | Record time to edit, peak memory, conflict clarity and diff quality. |
-| Hindsight, Repowise, GitHub | Find which clients, tests and docs a library change affects. | Score missing dependencies, unsupported claims and traceable source locations. |
-
-## Reference flows to reproduce
-
-Use Inline Ink’s SVG embeds and the Obsidian CLI as baselines for portable editing and automation. Run our test again with every graphical client closed. Keep a working collection readable in ordinary Markdown tools throughout.
-
-Compare SilverBullet’s object index with our proposed note, block and task queries. Compare Joplin’s notebook sharing with our collection boundaries. Use Notability’s audio playback to evaluate whether selecting a sketch reaches the correct discussion. Record omissions and failure cases alongside useful patterns.
+| Task to study | Evidence to collect |
+| --- | --- |
+| Open a folder offline and read a nested note. Cancel a folder switch while reading. | Unassisted completion, path accuracy, and preservation of focus and position after cancellation. |
+| Save a small edit and reopen the file with ordinary tools. Force a stale or uncertain save. | Byte preservation, correct destination and recovery from canonical Markdown. |
+| Find a decision, follow its permitted source and return. | Exact source match, clear handling of unavailable evidence, and restored result position. |
+| Switch between inline and full-page ink or audio. Open a clean copy offline with ordinary tools. | Preserved anchor and revision, playback alignment, portable originals and links that resolve. |
+| Publish a draft from private notes into a team library. | Inherited access, attachments, old links and what a second identity can see. |
 
 ## Experiments that change a decision
 

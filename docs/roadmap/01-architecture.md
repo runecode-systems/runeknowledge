@@ -12,9 +12,9 @@ Release boundary. Linux and macOS are the initial development and test environme
 
 One note, two presentation modes. Model a note as an ordered collection of content blocks with stable identities, source revisions and typed references. Markdown remains canonical for text and ordinary navigation. A handwriting-first view uses the same ink assets and Markdown blocks, with optional documented spatial positions and dimensions. Use durable layout metadata and a readable fallback order. Do not introduce a second note storage or commit path, or require arbitrary canvas-to-text layout conversion. View mode is presentation state.
 
-Keep the text editor, pen surface, card placement and playback controls as view-specific interactions. Reuse domain validation, registration, storage, history, save/recovery, links, search and export operations. Switch among collapsed indicator, inline preview and full-page expanded views without cloning content or changing the originating identity. An explicit control must remain available even where pen input or a gesture is unsupported.
+Keep the text editor, pen surface, card placement and playback controls as view-specific interactions. Reuse domain validation, registration, storage, history, save/recovery, links, search and export operations. Switch ink and audio among collapsed indicator, inline preview and full-page views using the same note, block, anchor, revision and portable original. An explicit control must remain available even where pen input or a gesture is unsupported.
 
-Editor quality. Prioritize responsive live inline Markdown rendering with raw source mode, slash commands, command palette and shortcuts, attachment paste and drop, multiple tabs and split panes, undo/redo and clear autosave. Protect composition input, selection and scroll when opening or collapsing a media block. Profile pen and text interactions on Linux/macOS first and qualify Windows late. Adopt familiar workflow quality from Obsidian and Notion without reproducing a proprietary interface.
+Editor quality. Prioritize responsive live inline Markdown rendering with raw source mode, slash commands, command palette and shortcuts, attachment paste and drop, multiple tabs and split panes, undo/redo and clear autosave. Protect composition input, selection and scroll when opening or collapsing a media block. Profile pen and text interactions on Linux/macOS first and qualify Windows late. Measure whether users can switch presentations and return to the same selection, scroll position and focus.
 
 ## Workspace and Notebook in the client
 
@@ -56,7 +56,11 @@ Opening a Notebook, rebuilding the index and exporting personal work must succee
 
 ## Desktop client
 
-Baseline. Tauri 2, Vue 3, strict TypeScript, Vite, native CSS and a small design-token set. Prototype CodeMirror 6 as the editor foundation. Use editor decorations and widgets to replace visible embeds with interactive surfaces while the underlying document stays readable as text. Keep a source view, keyboard-accessible command palette, folder tree, recent notes, split panes, search, backlinks and a clear save indicator.
+Baseline. Tauri 2, Vue 3, strict TypeScript, Vite, native CSS and a small design-token set.
+
+First make opening and reading an existing Notebook understandable offline. Then qualify one shared Rust save before expanding into the full editor. Bind the save to its originating destination, expected revision and full original bytes. Reject stale writes, preserve bytes outside the edit and reread canonical Markdown before retrying an uncertain outcome.
+
+For the full editor, prototype CodeMirror 6 as the editor foundation. Use editor decorations and widgets to replace visible embeds with interactive surfaces while the underlying document stays readable as text. Keep a source view, keyboard-accessible command palette, folder tree, recent notes, split panes, search, backlinks and a clear save indicator.
 
 Give each pane a separate view identity. Tie pending writes to collection, note, block, source revision and anchor. Switching focus, dragging a tab or closing a pane cannot redirect a pending save. Mark a dirty tab before closing. Offer resume, save or discard for recoverable drafts.
 
