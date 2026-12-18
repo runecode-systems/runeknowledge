@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "Local Notebook selection and reading in the main window",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-choose-notebook", "allow-read-note"]
+}

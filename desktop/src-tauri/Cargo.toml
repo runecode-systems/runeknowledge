@@ -1,0 +1,18 @@
+[package]
+name = "runeknowledge-desktop"
+version = "0.0.2"
+edition = "2024"
+rust-version = "1.97.1"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+rfd = "0.18"
+runeknowledge = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+tauri = "2"

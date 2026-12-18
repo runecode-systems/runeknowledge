@@ -142,7 +142,7 @@ fn check_pcm_signal(wav: &[u8]) {
         b"RIFF\x04\x2f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\xe0\x2e\0\0"
     );
     assert_eq!(pcm.len(), 12_000);
-    for (index, sample) in pcm.chunks_exact(2).enumerate() {
+    for (index, sample) in pcm.as_chunks::<2>().0.iter().enumerate() {
         let expected = match index {
             0..2000 => {
                 if index % 20 < 10 {
@@ -160,11 +160,7 @@ fn check_pcm_signal(wav: &[u8]) {
                 }
             }
         };
-        assert_eq!(
-            i16::from_le_bytes(sample.try_into().unwrap()),
-            expected,
-            "sample {index}"
-        );
+        assert_eq!(i16::from_le_bytes(*sample), expected, "sample {index}");
     }
 }
 

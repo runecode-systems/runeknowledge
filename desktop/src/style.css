@@ -1,0 +1,98 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  background: #f7f7f2;
+  color: #21332e;
+  --panel: #eeefe8;
+  --border: #c9d1c9;
+  --accent: #215744;
+  --selected: #d6e7dc;
+  --action: #fff;
+  --warning: #774624;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    background: #18211e;
+    color: #ecf0eb;
+    --panel: #202c27;
+    --border: #45534b;
+    --accent: #a7d6be;
+    --selected: #344a3f;
+    --action: #192a22;
+    --warning: #f0bf98;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; cursor: pointer; }
+button[aria-disabled="true"] { cursor: progress; opacity: .7; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2 { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 1.2rem; letter-spacing: -.025em; }
+h2 { font-size: 1rem; }
+
+#app {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .9rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar button {
+  padding: .5rem .85rem;
+  border: 1px solid transparent;
+  border-radius: .4rem;
+  background: var(--accent);
+  color: var(--action);
+  white-space: nowrap;
+}
+
+.message { margin: 1.5rem; }
+
+.notebook {
+  display: grid;
+  grid-template-columns: minmax(12rem, 28%) minmax(0, 1fr);
+  min-height: 100%;
+}
+
+nav, section { padding: 1.35rem 1.5rem; min-width: 0; }
+nav { background: var(--panel); border-right: 1px solid var(--border); }
+nav ul { margin: .85rem 0 0; padding: 0; list-style: none; }
+nav li + li { margin-top: .2rem; }
+nav button {
+  width: 100%;
+  padding: .45rem .55rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: .35rem;
+}
+nav button:hover { border-color: var(--border); }
+nav button[aria-current="true"] { background: var(--selected); }
+.warning { color: var(--warning); }
+
+pre {
+  margin: .9rem 0 0;
+  padding: 1rem;
+  overflow: auto;
+  max-height: 75vh;
+  min-height: 3rem;
+  white-space: pre;
+  tab-size: 4;
+  user-select: text;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  font: .93rem/1.6 ui-monospace, monospace;
+}
