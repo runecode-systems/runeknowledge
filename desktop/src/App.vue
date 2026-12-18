@@ -44,6 +44,11 @@ const editButton = ref<HTMLButtonElement | null>(null);
 const editorFormat = computed(() => note.value ? editableSource(note.value.content) : null);
 const source = computed(() => draft.value ? exactSource(draft.value.format, draftText.value) : null);
 const dirty = computed(() => draft.value !== null && source.value !== draft.value.original);
+const noteSwitchHint = computed(() => {
+  if (!dirty.value && !composing.value) return "Cancel editing to switch notes.";
+  if (draft.value?.result) return "Copy any draft text you want to keep, then discard changes to switch notes.";
+  return "Save or discard changes to switch notes.";
+});
 const canEdit = computed(() => !props.closeGuardUnavailable && !choosing.value && !reading.value
   && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
 
@@ -300,7 +305,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
   <header v-if="notebook" class="toolbar">
     <h1>RuneKnowledge</h1>
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
-    <button ref="openButton" class="control" type="button" :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="choose">Open Notebook</button>
+    <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
+      :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="choose">Open Notebook</button>
   </header>
   <main :class="{ 'has-notebook': notebook }">
     <div v-if="!notebook" class="welcome">
@@ -310,12 +316,15 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
         <p>{{ notebookError === 'open' ? 'Choose a readable folder to try again.' : 'Open the folder again to refresh its notes.' }}</p>
       </div>
       <p v-else>Open a folder of Markdown notes. Your files stay where they are.</p>
-      <button ref="openButton" class="primary" type="button" :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="choose">Open Notebook</button>
+      <button ref="openButton" class="primary" :class="{ 'is-pending': choosing }" type="button"
+        :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="choose">Open Notebook</button>
       <p class="muted" role="status">{{ choosing ? 'Opening Notebook…' : 'Works offline' }}</p>
     </div>
     <div v-else :key="notebook.session" class="notebook">
-      <nav ref="notesNav" :aria-label="'Notes in ' + notebook.label">
+      <nav ref="notesNav" :aria-label="'Notes in ' + notebook.label"
+        :aria-describedby="draft ? 'note-switch-hint' : undefined">
         <h2 class="path-label"><bdi>{{ notebook.label }}</bdi></h2>
+        <p v-if="draft" id="note-switch-hint" class="muted">{{ noteSwitchHint }}</p>
         <p v-if="notebook.diagnosticCount" class="warning" role="status">
           <strong>Partial inspection.</strong> Entries skipped: {{ notebook.diagnosticCount }}.
         </p>
@@ -350,9 +359,11 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               :readonly="saving || recovering" spellcheck="false" autocapitalize="off" autocomplete="off"
               @input="changeSource" @compositionstart="startComposition" @compositionend="endComposition" />
             <div class="modes">
-              <button class="primary" type="button" :disabled="saving || recovering || composing || !!draft.result"
+              <button class="primary" :class="{ 'is-pending': saving }" type="button"
+                :disabled="saving || recovering || composing || !!draft.result"
                 @click="save">Save</button>
-              <button v-if="draft.result && draft.result !== 'invalidated'" class="control" type="button"
+              <button v-if="draft.result && draft.result !== 'invalidated'" class="control"
+                :class="{ 'is-pending': recovering }" type="button"
                 :disabled="recovering || composing" @click="recover">Reread original note</button>
               <button class="control" type="button" :disabled="saving || recovering" @click="discard">
                 {{ dirty || composing ? 'Discard changes' : 'Cancel' }}

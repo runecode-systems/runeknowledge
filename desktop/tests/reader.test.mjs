@@ -81,6 +81,16 @@ test("empty, bounded and ambiguous input has an explicit result", () => {
   }
 });
 
+test("disabled buttons use the disabled cursor and pending buttons use progress", () => {
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const cursorRules = [...css.matchAll(/([^{}]+)\{[^{}]*\bcursor:\s*(not-allowed|progress);[^{}]*\}/g)]
+    .map(([, selector, cursor]) => [selector.trim(), cursor]);
+  assert.deepEqual(cursorRules, [
+    ['button:disabled, button[aria-disabled="true"]', "not-allowed"],
+    ["button.is-pending", "progress"],
+  ]);
+});
+
 test("both palettes meet contrast targets on their actual adjacent surfaces", () => {
   const css = readFileSync(new URL("../src/theme.css", import.meta.url), "utf8");
   const luminance = hex => {
@@ -204,6 +214,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   const opening = open.props.onClick();
   await nextTick();
   assert.equal(open.props["aria-disabled"], true);
+  assert.match(open.props.class, /\bis-pending\b/);
   await open.props.onClick();
   assert.equal(ui.calls.length, 1);
   ui.calls.shift().resolve(selection("1", [path], 2));
@@ -246,6 +257,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   ui.calls.shift().resolve(null);
   await cancel;
   assert.equal(ui.focused, reopen);
+  assert.doesNotMatch(reopen.props.class, /\bis-pending\b/);
   assert.equal(source.props["aria-pressed"], true);
   assert.equal(ui.nodes().find(n => n.tag === "pre").text, payload);
   assert.equal(reader.scrollTop, 75);
@@ -344,9 +356,9 @@ test("source conversion preserves formatting and rejects unsupported source", as
   }
 });
 
-async function editableNote(ui, content) {
+async function editableNote(ui, content, otherPath = "B.md") {
   const picking = ui.button("Open Notebook").props.onClick();
-  ui.calls.shift().resolve(selection("1", ["A.md", "B.md"]));
+  ui.calls.shift().resolve(selection("1", ["A.md", otherPath]));
   await picking;
   const opening = ui.button("A.md").props.onClick();
   ui.calls.shift().resolve({ session: "1", path: "A.md", revision: "first", content });
@@ -466,15 +478,40 @@ test("missing acknowledgement times out and ignores a late reply during recovery
 test("stale and invalidated saves retain the draft and block overwrite", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
-  const editing = await editableNote(ui, "original");
+  const otherPath = "Nested/Child.md";
+  const editing = await editableNote(ui, "original", otherPath);
+  const nav = ui.nodes().find(node => node.tag === "nav");
+  const hint = nav.querySelector("p");
+  const child = ui.button(otherPath);
+  const saveButton = ui.button("Save");
+  assert.ok(ui.focused === editing, "editing focuses the draft");
+  assert.equal(nav.props["aria-describedby"], hint.props.id);
+  assert.equal(hint.text, "Cancel editing to switch notes.");
   editing.props.onInput({ target: { value: "draft" } });
-  const pending = ui.button("Save").props.onClick();
+  await nextTick();
+  assert.equal(hint.text, "Save or discard changes to switch notes.");
+  const pending = saveButton.props.onClick();
+  await nextTick();
+  assert.match(saveButton.props.class, /\bis-pending\b/);
   const save = ui.calls.shift();
   save.resolve({ ...save.args, outcome: "stale" });
   await pending;
-  const reread = ui.button("Reread original note").props.onClick();
+  assert.doesNotMatch(saveButton.props.class, /\bis-pending\b/);
+  assert.equal(hint.text, "Copy any draft text you want to keep, then discard changes to switch notes.");
+  const rereadButton = ui.button("Reread original note");
+  const reread = rereadButton.props.onClick();
+  await nextTick();
+  assert.match(rereadButton.props.class, /\bis-pending\b/);
   ui.calls.shift().resolve({ session: "1", path: "A.md", content: "external", revision: "new" });
   await reread;
+  assert.doesNotMatch(rereadButton.props.class, /\bis-pending\b/);
+  assert.doesNotMatch(child.props.class ?? "", /\bis-pending\b/);
+  assert.equal(child.props.disabled, true);
+  assert.equal(child.props["aria-disabled"], true);
+  await child.props.onClick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(ui.button("A.md").props["aria-current"], "true");
+  assert.ok(ui.focused === editing, "blocked navigation leaves focus on the draft");
   assert.equal(ui.button("Save").props.disabled, true);
   assert.equal(editing.props.value, "draft");
   assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
@@ -485,6 +522,13 @@ test("stale and invalidated saves retain the draft and block overwrite", async t
   assert.equal(ui.button("Save").props.disabled, true);
   assert.equal(editing.props.value, "draft");
   assert.equal(ui.protectClose(), true);
+  await ui.button("Discard changes").props.onClick();
+  await nextTick();
+  assert.equal(nav.props["aria-describedby"], undefined);
+  assert.ok(!ui.nodes().includes(hint));
+  assert.equal(child.props.disabled, false);
+  assert.equal(child.props["aria-disabled"], false);
+  assert.ok(ui.focused === ui.nodes().find(node => node.tag === "section"), "discard restores reader focus");
 });
 
 test("durability warning survives a canonical reread of the submitted bytes", async t => {
