@@ -111,14 +111,18 @@ target/debug/rkn read "$trial/Notebook" 'Projects/Atlas/種.md'
 Repeat these checks on macOS WKWebView and Fedora WebKitGTK in light and
 dark modes and with forced colors where the WebView supports them.
 
-1. Click note and view buttons, the search input and the source editor.
-   Place the caret, select text and type in both fields. Verify the custom
-   outline stays hidden while typing and hover, selected and pressed states
-   remain recognizable. Use Tab and Shift+Tab to traverse the same controls
-   and verify the custom outline follows focus until the next pointer press.
+1. Click the welcome and toolbar Open Notebook buttons, note and view
+   buttons, the search input and the source editor. Verify that neither the
+   native nor the custom focus outline appears. Place the caret, select text
+   and type in both fields. Verify both outlines stay hidden while typing.
+   Move the pointer away after each click and verify hover clears while
+   selected and pressed states remain recognizable. Use Tab and Shift+Tab
+   to traverse the same controls and verify the custom outline follows focus
+   and disappears on the next pointer press.
    Use Tab to reach a search result, then use Enter to open it. Verify the
-   source line shows the keyboard outline. Use Tab or Shift+Tab to reach
-   **Back to results**, and verify Enter restores the outline to the result.
+   source line shows the keyboard outline and the match stays highlighted.
+   Use Tab or Shift+Tab to reach **Back to results**, and verify Enter
+   restores the outline to the result.
 2. At 1040 × 680 on a fresh window, verify the sidebar starts at 27% of the
    Notebook width. Drag from either side of its boundary and move beyond
    both limits. Verify the sidebar stops at 11rem and leaves at least 20rem

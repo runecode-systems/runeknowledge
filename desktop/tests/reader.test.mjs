@@ -721,25 +721,32 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   ui.calls.shift().resolve(selection("scope", [row.path]));
   await picking;
   assert.ok(ui.nodes().some(node => node.tag === "label" && node.text === "Search this Notebook"));
-  const keyboardFocus = () => !!ui.nodes().find(node => node.tag === "main").props.class?.includes("keyboard-focus");
+  const assertKeyboardFocus = expected => {
+    for (const tag of ["header", "main"]) {
+      const region = ui.nodes().find(node => node.tag === tag);
+      assert.equal(!!region.props.class?.includes("keyboard-focus"), expected, tag);
+    }
+  };
   assert.equal(ui.listeners.get("pointerdown").capture, true);
   assert.equal(ui.listeners.get("keydown").capture, true);
   const input = ui.nodes().find(node => node.tag === "input");
   await ui.dispatch("pointerdown", { target: input });
   input.focus();
+  assert.equal(ui.focused, input);
+  assertKeyboardFocus(false);
+
+  await ui.dispatch("keydown", { key: "Tab" });
+  assertKeyboardFocus(true);
+  await ui.dispatch("pointerdown", { target: input });
+  assert.equal(ui.focused, input);
+  assertKeyboardFocus(false);
   await ui.dispatch("keydown", { key: "F", target: input });
   input.props.onInput({ target: { value: "F" } });
   await nextTick();
   assert.equal(ui.focused, input);
-  assert.equal(keyboardFocus(), false);
-
-  await ui.dispatch("keydown", { key: "Tab" });
-  assert.equal(keyboardFocus(), true);
-  await ui.dispatch("pointerdown", { target: input });
-  assert.equal(ui.focused, input);
-  assert.equal(keyboardFocus(), false);
+  assertKeyboardFocus(false);
   await ui.dispatch("keydown", { key: "Tab", shiftKey: true });
-  assert.equal(keyboardFocus(), true);
+  assertKeyboardFocus(true);
 
   // Form submission is the native Enter-key path.
   const searching = ui.submitSearch(" Friday ");
@@ -771,7 +778,7 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assert.equal(target.props.tabindex, "-1");
   assert.equal(target.props["aria-label"], `Line 203: ${line}`);
   assert.deepEqual(target.revealOptions, { block: "center" });
-  assert.equal(keyboardFocus(), true);
+  assertKeyboardFocus(true);
   assert.deepEqual(ui.nodes().filter(node => node.tag === "mark").map(renderedText), [" Friday ", " Friday "]);
   const pre = ui.nodes().find(node => node.tag === "pre");
   assert.equal(renderedText(pre), content);
@@ -782,7 +789,7 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assert.equal(ui.nodes().find(node => node.tag === "input").props.value, " Friday ");
   assert.equal(ui.focused, ui.button(sourceLabel(row)));
   assert.equal(ui.focused.props["aria-current"], "true");
-  assert.equal(keyboardFocus(), true);
+  assertKeyboardFocus(true);
   assert.ok(ui.nodes().every(node => node.tag !== "mark"));
   assert.equal(reader.scrollTop, 83);
   assert.equal(ui.calls.length, 0);

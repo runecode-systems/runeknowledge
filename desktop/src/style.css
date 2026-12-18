@@ -9,6 +9,9 @@ body { margin: 0; }
 button { font: inherit; cursor: pointer; }
 button:disabled, button[aria-disabled="true"] { cursor: not-allowed; }
 button.is-pending { cursor: progress; }
+:where(.toolbar, main):not(.keyboard-focus) :is(button, input, textarea):focus {
+  outline: none;
+}
 .keyboard-focus :focus { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 h1, h2, h3 { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: 1.15rem; }
