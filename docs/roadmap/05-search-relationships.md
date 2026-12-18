@@ -10,6 +10,8 @@ Query contract. A saved view, CLI request and agent query must agree about which
 
 Search scope. Offer This Notebook, This Workspace and All authorized Workspaces as visible, explicit choices. Deduplicate mounts by collection-qualified identity. Use incremental SQLite full-text and metadata indexes for title, Markdown, accepted transcript text, captions and other available text. Filter by tag, topic, type, date, collection, review state and typed relationships. Present a matching block, transcript cue or source timestamp when available rather than forcing the user to locate it manually. Use readable snippets and clear index coverage indicators.
 
+Deliver scoped retrieval and evidence navigation before advanced query UI. The shared Rust engine owns retrieval and authorization. The client owns scope selection, result presentation and navigation history. A decision result offers a plain **Show source** link to the exact permitted evidence when available. Back returns to the original result, selection and scroll position.
+
 Topics and tags. Support manual labels and topics across Markdown notes, handwriting, sketches, recordings and standalone transcript records, using the same metadata model. Reuse stable tag/topic identities inside their permitted scope. Group matching content dynamically and permit manual reassignment, rename and removal. Provide simple offline suggestions based on existing tags, keywords and source metadata. Show suggestions separately until accepted or explicitly configured by the user. User overrides prevail. Semantic generation of new topics and relationship discovery are optional later candidates, not a dependency on a model for v0.1.
 
 References. Allow link selection to whole notes, stable sections and blocks, ink assets, transcript passages and recording intervals. Support typed, directed relationships (such as references, depends_on, implements, supersedes and derived_from) with explicit inverse labels. Store the source-owned edge and index reverse edges only from the current viewer's authorized sources. Offer a navigable backlink panel and source evidence, including pinned revisions for citations. A rename or folder move within a collection resolves by stable identity. Unavailable targets remain explicit.
@@ -49,7 +51,7 @@ Mounting a collection twice must not double its results. Recompute permission-fi
 
 ## Query language and views Q1
 
-Borrow the idea of querying indexed objects from SilverBullet. Accept a limited grammar for a source, explicit scope, typed predicates, projection, ordering and bounded limit. Support comparisons, conjunction, disjunction, dates, membership and link predicates. Resolve human-readable aliases to stable IDs. Reject ambiguous names. Do not pass user SQL, scripts or executable document content to either database.
+Accept a limited grammar for a source, explicit scope, typed predicates, projection, ordering and bounded limit. Support comparisons, conjunction, disjunction, dates, membership and link predicates. Resolve human-readable aliases to stable IDs. Reject ambiguous names. Do not pass user SQL, scripts or executable document content to either database.
 
 ### Example requests
 

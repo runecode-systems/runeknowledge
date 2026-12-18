@@ -1,50 +1,107 @@
 # Desktop Notebook smoke test
 
-Build with the [desktop setup instructions](../../desktop/README.md#prerequisites-for-a-verification-run), then run the checks below.
-
-Run the same checks offline on each platform using a disposable fictional copy.
-From the repository root, prepare the fixtures and print the expected order.
+Build with the [desktop setup instructions](../../desktop/README.md#prerequisites-for-a-verification-run).
+Run offline on each platform using disposable fictional copies. From the
+repository root, prepare the fixtures and print the expected order.
 
 ```sh
 trial=$(mktemp -d)
 trial=$(cd "$trial" && pwd -P)
 cp -R examples "$trial/Notebook"
-mkdir "$trial/Empty"
+mkdir "$trial/Empty" "$trial/Partial"
+printf '\377' > "$trial/Partial/Bad.md"
 target/debug/rkn list "$trial/Notebook"
-target/debug/rkn read "$trial/Notebook" 'Projects/Atlas/Meeting notes.md'
+target/debug/rkn read "$trial/Notebook" 'Projects/Atlas/種.md'
 ```
 
-1. Choose `Notebook`. Verify the four CLI paths appear in order, including
-   `Projects/Atlas/種.md`. Use Tab and Enter to open a note. Compare the
-   selectable source with CLI output and switch quickly between two notes.
-2. Reopen the picker and cancel. Verify the current list and note remain visible.
-   Reopen it and select `Empty`. Verify the empty message and that the old
-   note disappears. Switch back and confirm the list belongs to the new session.
-3. Add a bad UTF-8 note and a literal HTML-like note to the disposable copy.
+1. Ask a first-time user to open the existing `Notebook` folder and read the
+   seed log. Let them work offline without coaching or naming the controls.
+   Record completion, assistance, errors and recovery.
+2. Start fresh and use the keyboard. Verify the centered **Open Notebook**
+   action has focus. Open `Notebook` and check that the four CLI paths appear
+   in order, grouped at the root and under `Projects/Atlas/`. Focus should
+   land on the first note without opening it. Open `種.md` with Tab and Enter
+   and check the Notebook and folder breadcrumbs and exact filename. Focus
+   stays on the note button. Tab to the reading region and to both view
+   controls. Toggle them and confirm focus stays on the activated control.
+   Compare selectable Source with CLI output and switch quickly between two
+   notes. Only the current note should appear.
+3. After verifying the four-path baseline, create a long fictional note in
+   the disposable copy.
+
+   ```sh
+   awk 'BEGIN {
+     print "# Lantern survey"
+     for (i = 1; i <= 300; i++)
+       printf "\nLantern %03d glowed beside the path to the fictional observatory.\n", i
+   }' > "$trial/Notebook/Lantern survey.md"
+   ```
+
+   Reopen `Notebook`, select `Lantern survey.md` and switch to Source. Scroll
+   down, reopen the picker and dismiss it. Verify the list, selection, mode
+   and scroll position survive and focus returns to **Open Notebook**.
+   Open `Empty` and look for
+   **No Markdown notes found** with the old note cleared. Open `Partial`
+   and look for **No readable notes found** and a one-entry partial
+   inspection warning. Open `Notebook` again and verify its own list returns.
+4. Add fixtures to the disposable copy, then reopen it.
 
    ```sh
    printf '\377' > "$trial/Notebook/Bad.md"
    printf '\357\273\277  <b>種</b>\r\n\tlast line' > "$trial/Notebook/Literal.md"
+   touch "$trial/Notebook/Blank.md"
+   cat > "$trial/Notebook/Preview.md" <<'MARKDOWN'
+   # Reading fixture
+
+   A paragraph with ![example](https://example.test/remote.png).
+
+   - First task
+   - Second task
+
+   4. First step
+   5. Second step
+
+   > A short quote
+
+   ~~~html
+       <img src="https://example.test/code.png">
+   ~~~
+   MARKDOWN
    ```
 
-   Reselect the folder. Verify a one-entry warning, usable valid paths, and
-   literal, selectable source with spacing intact. Delete the disposable
-   `Literal.md` externally and click it again to check the read error.
-4. With the folder still selected, rename it and put an empty directory at its
-   old path. Clicking an old path should clear the session and ask for a new
-   folder. Compare the fixture contents before and after the app operations,
-   accounting for the intentional changes in steps 3 and 4.
-5. Create sibling folders whose names differ by one trailing space.
+   Verify the partial inspection warning and that valid paths still open.
+   Verify **Read** shows headings, paragraphs, lists, a quote and literal
+   fenced code. The Markdown image and HTML remain inert text. Check
+   `Blank.md` shows an empty note with Source available. Inspect Source for
+   `Literal.md` and compare the spacing and text with the file. Delete
+   `Literal.md` externally, open that path again and verify the note-level
+   error and Retry action while the list stays usable.
+5. With the folder still selected, rename it and put an empty directory at
+   its old path. Clicking an old note should clear the session, show
+   **Notebook unavailable**, and focus **Open Notebook**. Where the picker
+   allows a fixture folder to be confirmed during a rename or removal,
+   confirm a disappearing replacement and verify the previous content is
+   cleared and the recovery action receives focus.
+6. Create directories with similar names and duplicate note basenames.
 
    ```sh
-   mkdir "$trial/Notes" "$trial/Notes "
+   mkdir "$trial/Notes" "$trial/Notes " "$trial/Notebook/Notes" "$trial/Notebook/Notes "
    printf 'selected notebook\n' > "$trial/Notes /Shared.md"
    printf 'sibling notebook\n' > "$trial/Notes/Shared.md"
    printf 'outside the selection\n' > "$trial/Notes/Sibling.md"
+   printf 'group with a space\n' > "$trial/Notebook/Notes /Shared.md"
+   printf 'group without a space\n' > "$trial/Notebook/Notes/Shared.md"
    ```
 
-   Select the folder named `Notes ` with one trailing space. Verify that only
-   `Shared.md` appears and opens with the text `selected notebook`. Select
-   `Notes` and verify that `Sibling.md` appears and `Shared.md` opens with the
-   text `sibling notebook`. On Fedora, repeat with the portal available and in
-   a disposable graphical session where the picker falls back to Zenity.
+   Open `Notebook` and verify the two groups, breadcrumbs and note contents
+   identify both `Shared.md` paths independently. Select `Notes ` with one
+   trailing space as the Notebook. Verify only its `Shared.md` appears and
+   reads `selected notebook`. Select `Notes` and verify `Sibling.md` appears
+   and `Shared.md` reads `sibling notebook`. On Fedora, repeat with the portal
+   available and in a disposable graphical session with the Zenity fallback.
+7. Repeat navigation and view switching in both system color schemes at
+   1040 × 680 and 550 × 370. Verify that long paths, source lines and code
+   stay within their pane, both panes scroll as needed, and the selection,
+   focus outline and pressed view can be identified by their shape and text.
+   Compare fixture contents before and after the reader operations, accounting
+   for deliberate fixture additions, deletion and rename.

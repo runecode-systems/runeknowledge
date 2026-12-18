@@ -22,6 +22,8 @@ The standalone MVP has nine locked capabilities. Changes require an explicit pro
 
 Release requires passing acceptance cases, clean installation, offline use, restoration and desktop platform qualification. [Delivery plan and release checks](08-delivery-verification.md#v01-release-gate-and-living-roadmap)
 
+Start with opening and reading an existing Notebook offline. Qualify one safe shared Rust save before the full editor. Deliver scoped retrieval with Show source and a clear return path before advanced query UI. [Desktop sequence and usability checks](08-delivery-verification.md#stage-2-desktop)
+
 ### v0.2 onward
 
 These candidates have no individual release assignments. Priorities will follow v0.1 usage, defects and feedback.
@@ -65,4 +67,4 @@ Product v0.1 remains upcoming until the full release gates pass. No later releas
 - [06 · Agents, APIs and plugins](06-agents-extensions.md)
 - [07 · Meeting imports and knowledge review](07-meeting-sources.md)
 - [08 · Delivery plan and verification](08-delivery-verification.md)
-- [09 · Reference projects and prototype decisions](09-research-prototypes.md)
+- [09 · UX research and prototype decisions](09-research-prototypes.md)

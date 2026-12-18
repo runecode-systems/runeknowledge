@@ -1,0 +1,137 @@
+interface PathGroup {
+  parent: string;
+  notes: { path: string; name: string }[];
+}
+
+export function pathGroups(paths: readonly string[]): PathGroup[] {
+  const groups: PathGroup[] = [];
+  for (const path of paths) {
+    const slash = path.lastIndexOf("/");
+    const parent = slash < 0 ? "" : path.slice(0, slash);
+    const entry = { path, name: path.slice(slash + 1) };
+    const previous = groups.at(-1);
+    // Preserve the engine's order even when the same parent appears in later runs.
+    if (previous?.parent === parent) previous.notes.push(entry);
+    else groups.push({ parent, notes: [entry] });
+  }
+  return groups;
+}
+
+type Block =
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "paragraph" | "quote" | "code"; text: string }
+  | { kind: "unordered"; items: string[] }
+  | { kind: "ordered"; start: number; items: string[] };
+
+export type Preview =
+  | { kind: "empty" | "literal" | "limit" }
+  | { kind: "blocks"; blocks: Block[] };
+
+const maxBytes = 256 * 1024;
+const maxLines = 4_000;
+const maxBlocks = 2_000;
+const blank = /^[ \t]*$/;
+const fence = /^( {0,3})(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
+// previewMarkdown splits CR and LF, so Unicode separators belong to the heading text.
+const heading = /^(#{1,6})[ \t]+(.*)$/s;
+const quote = /^>[ \t]?/;
+const unordered = /^[-+*][ \t]+/;
+const ordered = /^(\d{1,9})\.[ \t]+/;
+
+function headingText(text: string): string {
+  let end = text.length;
+  while (text[end - 1] === " " || text[end - 1] === "\t") end--;
+  let start = end;
+  while (text[start - 1] === "#") start--;
+  if (start === end) return text;
+  if (start === 0) return "";
+  let separator = start;
+  while (text[separator - 1] === " " || text[separator - 1] === "\t") separator--;
+  return separator === start ? text : text.slice(0, separator);
+}
+
+export function previewMarkdown(source: string): Preview {
+  // The byte limit bounds parsing and the line limit also bounds list item nodes.
+  if (source.length > maxBytes || new TextEncoder().encode(source).length > maxBytes) {
+    return { kind: "limit" };
+  }
+
+  const input = source.replace(/^\uFEFF/, "");
+  const lines = input.split(/(\r\n|\r|\n)/);
+  if (lines.length > maxLines * 2 - 1) return { kind: "limit" };
+  const blocks: Block[] = [];
+  const line = (index: number) => lines[index] ?? "";
+  let index = 0;
+
+  const frontmatter = /^(---|\+\+\+)[ \t]*$/.exec(line(0))?.[1];
+  if (frontmatter) {
+    index = 2;
+    while (index < lines.length && line(index).trimEnd() !== frontmatter) index += 2;
+    if (index >= lines.length) return { kind: "literal" };
+    blocks.push({ kind: "paragraph", text: lines.slice(0, index + 1).join("") });
+    index += 2;
+  }
+
+  while (index < lines.length) {
+    const text = line(index);
+    if (blank.test(text)) {
+      index += 2;
+      continue;
+    }
+    if (blocks.length >= maxBlocks) return { kind: "limit" };
+
+    const opening = fence.exec(text);
+    const marker = opening?.[2];
+    const title = heading.exec(text);
+    const number = ordered.exec(text);
+    if (opening && marker) {
+      // Indented fences require removing indentation from their content.
+      if (opening[1] || (marker.startsWith("`") && opening[3]?.includes("`"))) return { kind: "literal" };
+      index += 2;
+      const start = index;
+      const closing = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+      while (index < lines.length && !closing.test(line(index))) index += 2;
+      if (index >= lines.length) return { kind: "literal" };
+      blocks.push({ kind: "code", text: lines.slice(start, index).join("") });
+    } else if (title?.[1] && title[2] !== undefined) {
+      blocks.push({
+        kind: "heading",
+        level: title[1].length,
+        text: headingText(title[2]),
+      });
+    } else if (quote.test(text)) {
+      const parts: string[] = [];
+      while (quote.test(line(index))) {
+        parts.push(line(index).replace(quote, ""));
+        index += 2;
+      }
+      blocks.push({ kind: "quote", text: parts.join("\n") });
+      continue;
+    } else if (number || unordered.test(text)) {
+      const pattern = number ? ordered : unordered;
+      const items: string[] = [];
+      while (pattern.test(line(index))) {
+        items.push(line(index).replace(pattern, ""));
+        index += 2;
+      }
+      if (/^[ \t]+\S/.test(line(index))) return { kind: "literal" };
+      blocks.push(number
+        ? { kind: "ordered", start: Number(number[1]), items }
+        : { kind: "unordered", items });
+      continue;
+    } else {
+      const start = index;
+      do {
+        // A block tag or indentation can change how later lines are interpreted.
+        if (/^(?:[ \t]*<| {4}|\t)/.test(line(index))) return { kind: "literal" };
+        index += 2;
+      } while (!blank.test(line(index)) && !fence.test(line(index)) && !heading.test(line(index))
+        && !quote.test(line(index)) && !ordered.test(line(index)) && !unordered.test(line(index)));
+      blocks.push({ kind: "paragraph", text: lines.slice(start, index - 1).join("") });
+      continue;
+    }
+    index += 2;
+  }
+
+  return blocks.length ? { kind: "blocks", blocks } : { kind: "empty" };
+}
