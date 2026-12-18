@@ -105,3 +105,69 @@ target/debug/rkn read "$trial/Notebook" 'Projects/Atlas/種.md'
    focus outline and pressed view can be identified by their shape and text.
    Compare fixture contents before and after the reader operations, accounting
    for deliberate fixture additions, deletion and rename.
+
+## Explicit source save
+
+Repeat on macOS and Fedora after building and launching the desktop binary
+using the [desktop setup instructions](../../desktop/README.md#prerequisites-for-a-verification-run).
+From the repository root, prepare this disposable Notebook. In the desktop
+picker, select the printed `Notebook` directory.
+
+```sh
+trial=$(mktemp -d)
+trial=$(cd "$trial" && pwd -P)
+notebook="$trial/Notebook"
+mkdir -p "$notebook/Nested"
+cp examples/Inbox.md "$notebook/Conflict.md"
+cp 'examples/Projects/Atlas/種.md' "$notebook/Nested/Child.md"
+printf '\357\273\277first 🧭\r\n\tlast line  ' > "$notebook/Root.md"
+printf '\357\273\277first 🧭\r\n\tlast entry  ' > "$trial/Expected.md"
+printf '%s\n' "$notebook"
+```
+
+1. Open `Root.md`, select **Edit Source**, then **Save** untouched. Expect
+   **Unchanged** and the same inode (compare the first column of
+   `ls -i "$notebook/Root.md"` before and after). Edit `last line` to
+   `last entry`, keeping the tab and trailing spaces. After Save, verify the
+   BOM, uniform CRLF, emoji, and absence of a final newline.
+
+   ```sh
+   cmp "$trial/Expected.md" "$notebook/Root.md"
+   target/debug/rkn read "$notebook" Root.md > "$trial/Read.md"
+   cmp "$trial/Expected.md" "$trial/Read.md"
+   ```
+
+   Reopen the Notebook and check the canonical source again.
+2. Open the nested note. Confirm **Read** and **Source** work. Confirm **Edit
+   Source** is absent. Add an invalid UTF-8 `.md` file, reopen, and confirm that
+   the partial listing also offers no editing. Remove that fixture before
+   continuing. Add two root notes and reopen the Notebook. Both should show the
+   line-ending explanation and omit **Edit Source**.
+
+   ```sh
+   printf 'first\r\nsecond\n' > "$notebook/Mixed.md"
+   printf 'first\rsecond' > "$notebook/Standalone CR.md"
+   ```
+3. Open the copied `Conflict.md` in **Edit Source** and change its draft.
+   While the draft is open, replace the contents of that disposable file in
+   place from the terminal.
+
+   ```sh
+   printf '# External fixture change\n' > "$trial/External.md"
+   cat "$trial/External.md" > "$notebook/Conflict.md"
+   ```
+
+   Choose **Save**, then **Reread original note**. Confirm that the draft and
+   on-disk source are both available, Save stays disabled, and
+   `cmp "$trial/External.md" "$notebook/Conflict.md"` succeeds. Discard the
+   draft before continuing.
+4. With a draft open, move the selected root aside and put a replacement folder
+   with identical original filenames and bytes at the old path. Save and
+   confirm that the draft remains available to copy. Check the files and
+   directory entries in both roots for changes.
+5. While editing, use the keyboard to try changing notes and opening another
+   Notebook. Try closing a dirty window. On macOS, also try the application
+   menu’s **Quit**, ⌘Q, and Dock **Quit**. Confirm that each leaves the draft in
+   place. Use an IME and check that Save is disabled during composition.
+   Confirm that **Discard changes** exits the draft. Verify that a clean
+   window can close and that macOS **Quit** exits with a clean window.

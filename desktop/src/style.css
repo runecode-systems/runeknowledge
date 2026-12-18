@@ -7,7 +7,8 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 button { font: inherit; cursor: pointer; }
-button[aria-disabled="true"] { cursor: progress; }
+button:disabled, button[aria-disabled="true"] { cursor: not-allowed; }
+button.is-pending { cursor: progress; }
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 h1, h2, h3 { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: 1.15rem; }
@@ -225,4 +226,21 @@ pre code { font: inherit; }
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
   .note-list button[aria-current="true"] { border-inline-start-color: Highlight; }
+}
+
+.source-editor {
+  display: grid;
+  gap: .65rem;
+}
+
+.source-editor textarea {
+  width: 100%;
+  min-height: 18rem;
+  padding: .75rem;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: 1rem/1.5 ui-monospace, monospace;
 }

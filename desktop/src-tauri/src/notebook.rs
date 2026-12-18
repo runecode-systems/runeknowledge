@@ -1,3 +1,5 @@
+use runeknowledge::EditableSource;
+use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -24,6 +26,42 @@ pub(crate) trait NotebookFs {
     fn matches(&self, root: &Path, identity: &Self::Identity) -> bool;
     fn list(&self, root: &Path) -> Result<runeknowledge::Listing, Error>;
     fn read(&self, root: &Path, path: &OsStr) -> Result<Vec<u8>, Error>;
+    fn editable(
+        &self,
+        _root: &Path,
+        _identity: &Self::Identity,
+        _path: &str,
+    ) -> Option<EditableSource> {
+        None
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NoteRead {
+    pub content: String,
+    pub revision: Option<String>,
+    pub same_base: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SaveOutcome {
+    Committed,
+    Unchanged,
+    Busy,
+    PrecommitFailure,
+    Stale,
+    Invalidated,
+    Unknown,
+    CommittedDurabilityUnconfirmed,
+}
+
+struct Snapshot {
+    path: String,
+    revision: String,
+    source: EditableSource,
+    consumed: bool,
 }
 
 #[derive(Debug)]
@@ -39,16 +77,26 @@ struct Notebook<I> {
     root: PathBuf,
     identity: I,
     paths: Vec<String>,
+    complete: bool,
+}
+
+pub(crate) struct NoteRequest<I> {
+    notebook: Arc<Notebook<I>>,
+    ticket: u64,
+    path: String,
 }
 
 struct State<I> {
     generation: u64,
+    revision: u64,
+    read_order: u64,
+    snapshot: Option<Snapshot>,
     active: Option<Arc<Notebook<I>>>,
 }
 
 pub(crate) struct Browser<F: NotebookFs> {
     fs: F,
-    picker: Mutex<()>,
+    selection_or_save: Mutex<()>,
     state: Mutex<State<F::Identity>>,
 }
 
@@ -56,19 +104,19 @@ impl<F: NotebookFs> Browser<F> {
     pub(crate) fn new(fs: F) -> Self {
         Self {
             fs,
-            picker: Mutex::new(()),
+            selection_or_save: Mutex::new(()),
             state: Mutex::new(State {
                 generation: 0,
+                revision: 0,
+                read_order: 0,
+                snapshot: None,
                 active: None,
             }),
         }
     }
 
     pub(crate) fn choose(&self, picker: &impl FolderPicker) -> Result<Option<Selection>, Error> {
-        let _picker_guard = self.picker.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => Error::PickerBusy,
-            TryLockError::Poisoned(_) => Error::Internal,
-        })?;
+        let _operation = self.operation()?;
         let Some(root) = picker.pick_folder() else {
             return Ok(None);
         };
@@ -77,6 +125,9 @@ impl<F: NotebookFs> Browser<F> {
         let session = {
             let mut state = self.state()?;
             state.active = None;
+            state.snapshot = None;
+            state.revision = 0;
+            state.read_order = 0;
             state.generation = state.generation.checked_add(1).ok_or(Error::Internal)?;
             state.generation.to_string()
         };
@@ -101,42 +152,224 @@ impl<F: NotebookFs> Browser<F> {
             root,
             identity,
             paths: listing.paths,
+            complete: selection.diagnostic_count == 0,
         }));
         Ok(Some(selection))
     }
 
-    pub(crate) fn read(&self, session: &str, path: &str) -> Result<String, Error> {
-        let notebook = self.active(session)?;
+    #[cfg(test)]
+    fn read(&self, session: &str, path: &str) -> Result<String, Error> {
+        self.read_note(session, path, None).map(|note| note.content)
+    }
+
+    #[cfg(test)]
+    fn read_note(
+        &self,
+        session: &str,
+        path: &str,
+        recover: Option<&str>,
+    ) -> Result<NoteRead, Error> {
+        let order = self.state()?.read_order + 1;
+        self.read_ordered(session, path.to_owned(), order, recover)
+    }
+
+    pub(crate) fn read_ordered(
+        &self,
+        session: &str,
+        path: String,
+        order: u64,
+        recover: Option<&str>,
+    ) -> Result<NoteRead, Error> {
+        // A recovery read must observe a settled save or supersede its revision
+        // before a delayed save worker can authorize that revision.
+        let _operation = recover.map(|_| self.operation()).transpose()?;
+        self.finish_read(self.begin_read(session, path, order)?, recover)
+    }
+
+    fn begin_read(
+        &self,
+        session: &str,
+        path: String,
+        order: u64,
+    ) -> Result<NoteRequest<F::Identity>, Error> {
+        let mut state = self.state()?;
+        let notebook = state
+            .active
+            .as_ref()
+            .filter(|notebook| notebook.session == session)
+            .cloned()
+            .ok_or(Error::InactiveSession)?;
         if notebook
             .paths
-            .binary_search_by(|listed| listed.as_str().cmp(path))
+            .binary_search_by(|listed| listed.as_str().cmp(&path))
             .is_err()
         {
             return Err(Error::UnlistedPath);
         }
+        if order <= state.read_order {
+            return Err(Error::CannotRead);
+        }
+        state.revision = state.revision.checked_add(1).ok_or(Error::Internal)?;
+        state.read_order = order;
+        Ok(NoteRequest {
+            notebook,
+            ticket: state.revision,
+            path,
+        })
+    }
 
+    fn finish_read(
+        &self,
+        request: NoteRequest<F::Identity>,
+        recover: Option<&str>,
+    ) -> Result<NoteRead, Error> {
+        let NoteRequest {
+            notebook,
+            ticket,
+            path,
+        } = request;
+        let path = path.as_str();
+        let session = &notebook.session;
         self.check_identity(&notebook)?;
-        self.active(session)?;
-        let bytes = self.fs.read(&notebook.root, OsStr::new(path));
+        if !Self::is_active(&*self.state()?, session) {
+            return Err(Error::InactiveSession);
+        }
+        let editable = if notebook.complete && !path.contains('/') {
+            self.fs.editable(&notebook.root, &notebook.identity, path)
+        } else {
+            None
+        };
+        let content = match &editable {
+            Some(source) => Ok(source.source().to_owned()),
+            None => self
+                .fs
+                .read(&notebook.root, OsStr::new(path))
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| Error::CannotRead)),
+        };
         self.check_identity(&notebook)?;
-        let content =
-            bytes.and_then(|bytes| String::from_utf8(bytes).map_err(|_| Error::CannotRead));
-        // An older worker may finish after a new folder has superseded it.
-        self.active(session)?;
-        content
+
+        let mut state = self.state()?;
+        if !Self::is_active(&state, session) {
+            return Err(Error::InactiveSession);
+        }
+        if state.revision != ticket {
+            // A newer read or save has superseded this worker.
+            return Err(Error::CannotRead);
+        }
+        let content = content?;
+        let mut same_base = false;
+        let revision = editable.map(|source| {
+            same_base = state.snapshot.as_ref().is_some_and(|previous| {
+                recover == Some(previous.revision.as_str())
+                    && previous.path == path
+                    && previous.source.same_base(&source)
+            });
+            let revision = ticket.to_string();
+            state.snapshot = Some(Snapshot {
+                path: path.to_owned(),
+                revision: revision.clone(),
+                source,
+                consumed: false,
+            });
+            revision
+        });
+        if revision.is_none() {
+            state.snapshot = None;
+        }
+        Ok(NoteRead {
+            content,
+            revision,
+            same_base,
+        })
+    }
+
+    pub(crate) fn save(
+        &self,
+        session: &str,
+        path: &str,
+        revision: &str,
+        source: &str,
+    ) -> SaveOutcome {
+        match self.operation() {
+            Ok(_operation) => self
+                .save_exclusive(session, path, revision, source)
+                .unwrap_or(SaveOutcome::Unknown),
+            Err(Error::PickerBusy) => SaveOutcome::Busy,
+            Err(_) => SaveOutcome::Unknown,
+        }
+    }
+
+    fn save_exclusive(
+        &self,
+        session: &str,
+        path: &str,
+        revision: &str,
+        source: &str,
+    ) -> Result<SaveOutcome, Error> {
+        use runeknowledge::{Error as WriterError, Save};
+
+        // Hold state through classification so a read cannot revoke the
+        // session between authorization and commit.
+        let mut state = self.state()?;
+        if !Self::is_active(&state, session) {
+            return Ok(SaveOutcome::Invalidated);
+        }
+        let active = state.active.as_ref().unwrap().clone();
+        if !self.fs.matches(&active.root, &active.identity) {
+            state.active = None;
+            state.snapshot = None;
+            return Ok(SaveOutcome::Invalidated);
+        }
+        if !state.snapshot.as_ref().is_some_and(|snapshot| {
+            !snapshot.consumed && snapshot.path == path && snapshot.revision == revision
+        }) {
+            return Ok(SaveOutcome::Stale);
+        }
+        state.revision = state.revision.checked_add(1).ok_or(Error::Internal)?;
+        let snapshot = state.snapshot.as_mut().unwrap();
+        let outcome = match snapshot.source.save(source) {
+            Ok(Save::Committed) => SaveOutcome::Committed,
+            Ok(Save::Unchanged) => SaveOutcome::Unchanged,
+            Err(WriterError::Busy) => SaveOutcome::Busy,
+            Err(WriterError::Io(_)) => SaveOutcome::PrecommitFailure,
+            Err(WriterError::Stale | WriterError::Invalid(_)) => SaveOutcome::Stale,
+            Err(WriterError::Unknown(_)) => SaveOutcome::Unknown,
+            Err(WriterError::CommittedDurabilityUnconfirmed(_)) => {
+                SaveOutcome::CommittedDurabilityUnconfirmed
+            }
+        };
+        // An unchanged save verified the original without replacing it, so
+        // the displayed revision can authorize the next edit.
+        snapshot.consumed = !matches!(
+            outcome,
+            SaveOutcome::Unchanged | SaveOutcome::Busy | SaveOutcome::PrecommitFailure
+        );
+        if outcome == SaveOutcome::Stale && !self.fs.matches(&active.root, &active.identity) {
+            state.active = None;
+            state.snapshot = None;
+            return Ok(SaveOutcome::Invalidated);
+        }
+        Ok(outcome)
+    }
+
+    fn operation(&self) -> Result<MutexGuard<'_, ()>, Error> {
+        self.selection_or_save
+            .try_lock()
+            .map_err(|error| match error {
+                TryLockError::WouldBlock => Error::PickerBusy,
+                TryLockError::Poisoned(_) => Error::Internal,
+            })
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State<F::Identity>>, Error> {
         self.state.lock().map_err(|_| Error::Internal)
     }
 
-    fn active(&self, session: &str) -> Result<Arc<Notebook<F::Identity>>, Error> {
-        self.state()?
+    fn is_active(state: &State<F::Identity>, session: &str) -> bool {
+        state
             .active
             .as_ref()
-            .filter(|notebook| notebook.session == session)
-            .cloned()
-            .ok_or(Error::InactiveSession)
+            .is_some_and(|active| active.session == session)
     }
 
     fn check_identity(&self, notebook: &Notebook<F::Identity>) -> Result<(), Error> {
@@ -144,12 +377,11 @@ impl<F: NotebookFs> Browser<F> {
             return Ok(());
         }
         let mut state = self.state()?;
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.session == notebook.session)
-        {
+        if Self::is_active(&state, &notebook.session) {
             state.active = None;
+            state.snapshot = None;
+            state.revision = 0;
+            state.read_order = 0;
         }
         Err(Error::NotebookChanged)
     }

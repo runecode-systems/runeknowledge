@@ -353,6 +353,7 @@ fn publication_faults_preserve_prior_or_report_commit_state() {
         })
         .unwrap_err();
         match step {
+            SaveStep::Stage => unreachable!("only pinned saves use this checkpoint"),
             SaveStep::Write | SaveStep::TempSync => {
                 assert!(matches!(error, IndexError::Filesystem(Error::Io(_))))
             }

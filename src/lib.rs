@@ -10,6 +10,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 mod backlinks;
+mod desktop_save;
+use desktop_save::Child;
+pub use desktop_save::EditableSource;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod index;
 mod resolve;
@@ -406,6 +409,7 @@ pub fn splice(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaveStep {
+    Stage,
     Write,
     TempSync,
     Rename,
@@ -432,6 +436,7 @@ fn splice_with(
 }
 
 enum ValidationStep<'a> {
+    Prepare,
     BeforeWrite(#[cfg_attr(not(test), allow(dead_code))] &'a File),
     BeforeRename,
 }
@@ -442,9 +447,25 @@ fn splice_with_validation(
     range: Range<usize>,
     base: &[u8],
     replacement: &[u8],
-    mut checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
-    mut validate: impl FnMut(&Notebook, &Metadata, ValidationStep<'_>) -> Result<(), Error>,
+    checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+    validate: impl FnMut(&Notebook, &Metadata, ValidationStep<'_>) -> Result<(), Error>,
 ) -> Result<Save, Error> {
+    validate_splice(&range, base, replacement)?;
+    let name = direct_markdown_name(name)?;
+    let notebook = Notebook::open(root)?;
+    let target = Child::Path(root.join(name));
+    commit(
+        &notebook,
+        &target,
+        range,
+        base,
+        replacement,
+        checkpoint,
+        validate,
+    )
+}
+
+fn validate_splice(range: &Range<usize>, base: &[u8], replacement: &[u8]) -> Result<(), Error> {
     let prior = utf8(base)?;
     utf8(replacement)?;
     if prior.get(range.clone()).is_none() {
@@ -453,12 +474,26 @@ fn splice_with_validation(
         ));
     }
 
-    let name = direct_markdown_name(name)?;
-    let notebook = Notebook::open(root)?;
-    let target = root.join(name);
-    let _lock = DirectoryLock::acquire(&notebook.directory)?;
+    Ok(())
+}
 
-    let (original, current) = notebook.snapshot(&target)?;
+fn commit(
+    notebook: &Notebook,
+    target: &Child<'_>,
+    range: Range<usize>,
+    base: &[u8],
+    replacement: &[u8],
+    mut checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+    mut validate: impl FnMut(&Notebook, &Metadata, ValidationStep<'_>) -> Result<(), Error>,
+) -> Result<Save, Error> {
+    let _lock = DirectoryLock::acquire(&notebook.directory)?;
+    if target.is_pinned() {
+        checkpoint(SaveStep::Stage)?;
+    }
+    let (original, current) = target.snapshot(notebook)?;
+    if target.is_pinned() {
+        validate(notebook, &original, ValidationStep::Prepare)?;
+    }
     if current != base {
         return Err(Error::Stale);
     }
@@ -466,10 +501,10 @@ fn splice_with_validation(
         return Ok(Save::Unchanged);
     }
 
-    let mut staged = Staged::create(&notebook.root)?;
+    let mut staged = Staged::create(&notebook.root, target)?;
     // The proof can bind the reserved inode before any replacement bytes are written.
     validate(
-        &notebook,
+        notebook,
         &original,
         ValidationStep::BeforeWrite(&staged.file),
     )?;
@@ -479,22 +514,37 @@ fn splice_with_validation(
     staged.file.write_all(&base[range.end..])?;
     let mode = original.mode() & 0o777;
     staged.file.set_permissions(Permissions::from_mode(mode))?;
+    let staged_generation = target
+        .is_pinned()
+        .then(|| staged.file.metadata())
+        .transpose()?;
     checkpoint(SaveStep::TempSync)?;
     staged.file.sync_all()?;
 
-    validate(&notebook, &original, ValidationStep::BeforeRename)?;
-    let (latest, contents) = notebook.snapshot(&target).map_err(|error| match error {
-        Error::Invalid(_) => Error::Stale,
-        Error::Io(ref io_error) if io_error.kind() == io::ErrorKind::NotFound => Error::Stale,
-        other => other,
-    })?;
-    if !same_identity(&original, &latest) || latest.mode() & 0o777 != mode || contents != base {
-        return Err(Error::Stale);
+    if let Some(staged_generation) = staged_generation {
+        checkpoint(SaveStep::Rename).map_err(rename_error)?;
+        let (latest, contents) = target.snapshot(notebook)?;
+        validate(notebook, &latest, ValidationStep::BeforeRename)?;
+        if contents != base
+            || staged_generation.nlink() != 1
+            || !same_generation(&staged_generation, &staged.file.metadata()?)
+            || !staged.path.owns(&staged.file)
+        {
+            return Err(Error::Stale);
+        }
+    } else {
+        validate(notebook, &original, ValidationStep::BeforeRename)?;
+        let (latest, contents) = target.snapshot(notebook).map_err(|error| match error {
+            Error::Invalid(_) => Error::Stale,
+            Error::Io(ref io_error) if io_error.kind() == io::ErrorKind::NotFound => Error::Stale,
+            other => other,
+        })?;
+        if !same_identity(&original, &latest) || latest.mode() & 0o777 != mode || contents != base {
+            return Err(Error::Stale);
+        }
+        checkpoint(SaveStep::Rename).map_err(rename_error)?;
     }
-
-    checkpoint(SaveStep::Rename)
-        .and_then(|()| fs::rename(&staged.path, &target))
-        .map_err(rename_error)?;
+    staged.path.rename(target).map_err(rename_error)?;
     staged.renamed = true;
 
     checkpoint(SaveStep::ParentSync)
@@ -535,22 +585,18 @@ fn rename_error(error: io::Error) -> Error {
     }
 }
 
-struct Staged {
-    path: PathBuf,
+struct Staged<'a> {
+    path: Child<'a>,
     file: File,
     renamed: bool,
 }
 
-impl Staged {
-    fn create(root: &Path) -> io::Result<Self> {
+impl<'a> Staged<'a> {
+    fn create(root: &Path, target: &Child<'a>) -> io::Result<Self> {
         for attempt in 0..128 {
-            let path = root.join(format!(".rk-{}-{attempt}.tmp", std::process::id()));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-            {
+            let name = format!(".rk-{}-{attempt}.tmp", std::process::id());
+            let path = target.sibling(root, &name);
+            match path.create() {
                 Ok(file) => {
                     return Ok(Self {
                         path,
@@ -569,14 +615,10 @@ impl Staged {
     }
 }
 
-impl Drop for Staged {
+impl Drop for Staged<'_> {
     fn drop(&mut self) {
-        if !self.renamed
-            && let (Ok(opened), Ok(current)) =
-                (self.file.metadata(), fs::symlink_metadata(&self.path))
-            && same_identity(&opened, &current)
-        {
-            let _ = fs::remove_file(&self.path);
+        if !self.renamed && self.path.owns(&self.file) {
+            let _ = self.path.remove();
         }
     }
 }

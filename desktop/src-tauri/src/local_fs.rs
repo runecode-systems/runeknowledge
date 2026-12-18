@@ -36,6 +36,15 @@ impl NotebookFs for LocalFs {
         })
     }
 
+    fn editable(
+        &self,
+        root: &Path,
+        identity: &File,
+        path: &str,
+    ) -> Option<runeknowledge::EditableSource> {
+        runeknowledge::EditableSource::capture(root, identity, path).ok()
+    }
+
     fn read(&self, root: &Path, path: &OsStr) -> Result<Vec<u8>, Error> {
         runeknowledge::read(root, path).map_err(|_| Error::CannotRead)
     }

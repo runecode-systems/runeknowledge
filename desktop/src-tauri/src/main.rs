@@ -4,10 +4,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
 
 mod local_fs;
+#[cfg(target_os = "macos")]
+mod macos_quit;
 mod notebook;
 
 use local_fs::LocalFs;
-use notebook::{Browser, Error, FolderPicker, Selection};
+use notebook::{Browser, Error, FolderPicker, NoteRead, SaveOutcome, Selection};
 
 struct NativePicker;
 
@@ -43,7 +45,8 @@ impl From<Selection> for NotebookResponse {
 struct NoteResponse {
     session: String,
     path: String,
-    content: String,
+    #[serde(flatten)]
+    note: NoteRead,
 }
 
 fn error_code(error: Error) -> &'static str {
@@ -75,26 +78,63 @@ async fn read_note(
     app: AppHandle,
     session: String,
     path: String,
+    order: u64,
+    recover: Option<String>,
 ) -> Result<NoteResponse, &'static str> {
     tauri::async_runtime::spawn_blocking(move || {
-        let content = app
+        let note = app
             .state::<Browser<LocalFs>>()
-            .read(&session, &path)
+            .read_ordered(&session, path.clone(), order, recover.as_deref())
             .map_err(error_code)?;
         Ok(NoteResponse {
             session,
             path,
-            content,
+            note,
         })
     })
     .await
     .map_err(|_| error_code(Error::Internal))?
 }
 
+#[derive(Serialize)]
+struct SaveResponse {
+    session: String,
+    path: String,
+    revision: String,
+    outcome: SaveOutcome,
+}
+
+#[tauri::command]
+async fn save_note(
+    app: AppHandle,
+    session: String,
+    path: String,
+    revision: String,
+    source: String,
+) -> Result<SaveResponse, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = app
+            .state::<Browser<LocalFs>>()
+            .save(&session, &path, &revision, &source);
+        SaveResponse {
+            session,
+            path,
+            revision,
+            outcome,
+        }
+    })
+    .await
+    .map_err(|_| error_code(Error::Internal))
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Browser::new(LocalFs))
-        .invoke_handler(tauri::generate_handler![choose_notebook, read_note])
+        .invoke_handler(tauri::generate_handler![
+            choose_notebook,
+            read_note,
+            save_note
+        ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("RuneKnowledge")
@@ -109,6 +149,8 @@ fn main() {
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
+            #[cfg(target_os = "macos")]
+            macos_quit::install(app.handle())?;
             Ok(())
         })
         .run(tauri::generate_context!())

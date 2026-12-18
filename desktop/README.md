@@ -1,9 +1,9 @@
 # RuneKnowledge desktop
 
-A read-only Markdown Notebook browser for macOS and Fedora. The native picker
+A Markdown Notebook browser and source editor for macOS and Fedora. The native picker
 selects the Notebook root. The shared Vue UI receives a folder label, an opaque
 session, the listed relative paths, and a count of skipped entries. Rust handles
-both commands and calls the existing RuneKnowledge library directly.
+Notebook commands and calls the existing RuneKnowledge library directly.
 
 The reader groups notes by their exact relative paths. **Read** previews
 headings, paragraphs, flat lists, quotes and fenced code. It displays inline
@@ -12,7 +12,22 @@ preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 **Source** displays the original Markdown string as selectable text. Neither
 view opens links or loads embedded files.
 
-Use stable, trusted local folders. The adapter checks the selected directory's
+**Edit Source** and **Save** are available for existing root-level notes in a
+fully inspected Notebook. Drafts live in memory. Save preserves LF or uniform
+CRLF, the original UTF-8 BOM, and untouched whitespace. Mixed endings and
+standalone carriage returns stay read-only. If the note changes on disk, the
+draft remains available alongside the reread source. An uncertain save requires
+rereading the original note before a retry. If a save acknowledgement is
+missing for 10 seconds, the editor preserves the draft and reports the outcome
+as unknown. A reread while a save is active reports that the Notebook is busy.
+If a recovery reread publishes a new revision and its acknowledgement is also
+lost, a later reread may leave retry blocked even when the original bytes are
+still on disk. The draft remains available to copy.
+
+Use stable, trusted local folders with cooperative writers. Desktop saves share
+the CLI commit protocol and stage and replace files through the selected
+directory descriptor. The final check and atomic rename still have an interval
+in which an uncooperative external writer can change the target. The adapter checks the selected directory's
 device and inode around list and read operations. The core's path-based checks
 have limits under deliberate concurrent replacement or nested mount traversal.
 Windows needs a portable filesystem boundary in the Unix-dependent core and

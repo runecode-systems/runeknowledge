@@ -81,6 +81,16 @@ test("empty, bounded and ambiguous input has an explicit result", () => {
   }
 });
 
+test("disabled buttons use the disabled cursor and pending buttons use progress", () => {
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const cursorRules = [...css.matchAll(/([^{}]+)\{[^{}]*\bcursor:\s*(not-allowed|progress);[^{}]*\}/g)]
+    .map(([, selector, cursor]) => [selector.trim(), cursor]);
+  assert.deepEqual(cursorRules, [
+    ['button:disabled, button[aria-disabled="true"]', "not-allowed"],
+    ["button.is-pending", "progress"],
+  ]);
+});
+
 test("both palettes meet contrast targets on their actual adjacent surfaces", () => {
   const css = readFileSync(new URL("../src/theme.css", import.meta.url), "utf8");
   const luminance = hex => {
@@ -118,10 +128,12 @@ function componentUrl(name, imports) {
   return `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`;
 }
 
+const sourceEditUrl = new URL("../src/source-edit.ts", import.meta.url).href;
 const readerUrl = new URL("../src/reader.ts", import.meta.url).href;
 const noteReaderUrl = componentUrl("NoteReader", { "./reader": readerUrl });
 const { default: App } = await import(componentUrl("App", {
   "./reader": readerUrl,
+  "./source-edit": sourceEditUrl,
   "./notebook": new URL("../src/notebook.ts", import.meta.url).href,
   "./NoteReader.vue": noteReaderUrl,
 }));
@@ -177,6 +189,7 @@ function mount() {
   const nodes = () => [...descendants(root)];
   return {
     calls, nodes,
+    protectClose() { return app._instance.exposed.protectClose(); },
     get focused() { return focused; },
     button(label) {
       const button = nodes().find(n => n.tag === "button" && (n.props["aria-label"] ?? n.text) === label);
@@ -201,6 +214,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   const opening = open.props.onClick();
   await nextTick();
   assert.equal(open.props["aria-disabled"], true);
+  assert.match(open.props.class, /\bis-pending\b/);
   await open.props.onClick();
   assert.equal(ui.calls.length, 1);
   ui.calls.shift().resolve(selection("1", [path], 2));
@@ -213,7 +227,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   const read = note.props.onClick();
   const readCall = ui.calls.shift();
   assert.equal(readCall.command, "read_note");
-  assert.deepEqual(readCall.args, { session: "1", path });
+  assert.deepEqual(readCall.args, { session: "1", path, order: 1 });
   const payload = "\uFEFF# Hello\r\n\r\n![remote](https://example.test/image) [link](javascript:alert(1))\n"
     + "```\n\t<img src=x>\r\n```";
   readCall.resolve({ session: "1", path, content: payload });
@@ -243,6 +257,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   ui.calls.shift().resolve(null);
   await cancel;
   assert.equal(ui.focused, reopen);
+  assert.doesNotMatch(reopen.props.class, /\bis-pending\b/);
   assert.equal(source.props["aria-pressed"], true);
   assert.equal(ui.nodes().find(n => n.tag === "pre").text, payload);
   assert.equal(reader.scrollTop, 75);
@@ -306,7 +321,7 @@ test("empty and partial-empty selections, stale and mismatched reads, retry and 
 
   const retrying = ui.button("Retry note").props.onClick();
   const retry = ui.calls.shift();
-  assert.deepEqual(retry.args, { session: "3", path: "Decomposed/e\u0301.md" });
+  assert.deepEqual(retry.args, { session: "3", path: "Decomposed/e\u0301.md", order: 3 });
   retry.resolve({ ...retry.args, content: "" });
   await retrying;
   assert.ok(ui.nodes().some(n => n.text === "This note is empty."));
@@ -326,4 +341,241 @@ test("empty and partial-empty selections, stale and mismatched reads, retry and 
   await revoked;
   assert.ok(ui.nodes().some(n => n.text === "Notebook unavailable"));
   assert.equal(ui.focused, ui.button("Open Notebook"));
+});
+
+test("source conversion preserves formatting and rejects unsupported source", async () => {
+  const { editableSource, exactSource } = await import(sourceEditUrl);
+  for (const source of ["", "plain", "\uFEFF", "\uFEFF---\r\n\t🧭 e\u0301  \r\nlast\u2028\u2029", "\n\tx  \n"]) {
+    const format = editableSource(source);
+    assert.equal(exactSource(format, format.text), source);
+  }
+  assert.equal(editableSource("first\r\nsecond\n"), null);
+  assert.equal(editableSource("first\rsecond"), null);
+  for (const input of ["\ud800", "\udc00", "\ud800x"]) {
+    assert.equal(exactSource(editableSource(""), input), null);
+  }
+});
+
+async function editableNote(ui, content, otherPath = "B.md") {
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", ["A.md", otherPath]));
+  await picking;
+  const opening = ui.button("A.md").props.onClick();
+  ui.calls.shift().resolve({ session: "1", path: "A.md", revision: "first", content });
+  await opening;
+  await ui.button("Edit Source").props.onClick();
+  return ui.nodes().find(node => node.tag === "textarea");
+}
+
+test("unchanged save allows the next edit to save against the same revision", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const original = "\uFEFFfirst 🧭\r\n\tlast line  ";
+  const modified = "\uFEFFfirst 🧭\r\n\tlast entry  ";
+  await editableNote(ui, original);
+  const untouched = ui.button("Save").props.onClick();
+  const noop = ui.calls.shift();
+  assert.equal(noop.command, "save_note");
+  assert.deepEqual(noop.args, { session: "1", path: "A.md", revision: "first", source: original });
+  noop.resolve({ ...noop.args, outcome: "unchanged" });
+  await untouched;
+  assert.ok(ui.nodes().some(node => node.text === "Unchanged."));
+  assert.equal(ui.protectClose(), false);
+  assert.equal(ui.calls.length, 0);
+
+  await ui.button("Edit Source").props.onClick();
+  const editing = ui.nodes().find(node => node.tag === "textarea");
+  assert.equal(editing.props.value, "first 🧭\n\tlast line  ");
+  editing.props.onInput({ target: { value: "first 🧭\n\tlast entry  " } });
+  const pending = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  assert.equal(save.command, "save_note");
+  assert.deepEqual(save.args, { session: "1", path: "A.md", revision: "first", source: modified });
+  save.resolve({ ...save.args, outcome: "committed" });
+  await new Promise(setImmediate);
+  const refresh = ui.calls.shift();
+  assert.equal(refresh.command, "read_note");
+  assert.deepEqual(refresh.args, { session: "1", path: "A.md", order: 2, recover: "first" });
+  refresh.resolve({ session: "1", path: "A.md", revision: "second", content: modified });
+  await pending;
+  assert.ok(ui.nodes().some(node => node.text === "Saved."));
+  assert.equal(ui.protectClose(), false);
+});
+
+test("explicit save preserves CRLF, guards navigation, composition and double submission", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editing = await editableNote(ui, "\uFEFFfirst\r\noriginal");
+  assert.equal(editing.props.value, "first\noriginal");
+  editing.props.onCompositionstart();
+  editing.props.onInput({ target: { value: "first\n🧭  " } });
+  await nextTick();
+  assert.equal(ui.button("Save").props.disabled, true);
+  await ui.button("Save").props.onClick();
+  await ui.button("B.md").props.onClick();
+  await ui.button("Open Notebook").props.onClick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(ui.protectClose(), true);
+
+  editing.props.onCompositionend({ target: { value: "first\n🧭  " } });
+  const pending = ui.button("Save").props.onClick();
+  await ui.button("Save").props.onClick();
+  await ui.button("Discard changes").props.onClick();
+  assert.equal(ui.calls.length, 1);
+  const save = ui.calls.shift();
+  assert.equal(save.command, "save_note");
+  assert.deepEqual(save.args, { session: "1", path: "A.md", revision: "first", source: "\uFEFFfirst\r\n🧭  " });
+  save.resolve({ ...save.args, outcome: "committed" });
+  await new Promise(setImmediate);
+  const refresh = ui.calls.shift();
+  assert.deepEqual(refresh.args, { session: "1", path: "A.md", order: 2, recover: "first" });
+  refresh.resolve({ session: "1", path: "A.md", revision: "second", content: save.args.source });
+  await pending;
+  assert.equal(ui.protectClose(), false);
+  assert.ok(ui.button("Edit Source"));
+});
+
+test("a failed refresh after commit still guards close when the draft matches the old source", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editing = await editableNote(ui, "original");
+  editing.props.onInput({ target: { value: "committed edit" } });
+  const pending = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  save.resolve({ ...save.args, outcome: "committed" });
+  await new Promise(setImmediate);
+  const refresh = ui.calls.shift();
+  assert.equal(refresh.command, "read_note");
+  assert.deepEqual(refresh.args, { session: "1", path: "A.md", order: 2, recover: "first" });
+  refresh.reject("read_failed");
+  await pending;
+  assert.ok(ui.nodes().some(node => node.text === "Saved, but the note could not be refreshed."));
+
+  editing.props.onInput({ target: { value: "original" } });
+  await nextTick();
+  assert.equal(ui.protectClose(), true);
+  await nextTick();
+  assert.ok(ui.nodes().some(node => node.text === "Reread the original note or discard your draft before closing."));
+  assert.ok(ui.nodes().some(node => node.text === "Copy any draft text you want to keep, then discard changes to switch notes."));
+  assert.equal(ui.button("Save").props.disabled, true);
+  await ui.button("Discard changes").props.onClick();
+  await nextTick();
+  assert.equal(ui.protectClose(), false);
+  assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("missing acknowledgement times out and ignores a late reply during recovery", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editing = await editableNote(ui, "original");
+  editing.props.onInput({ target: { value: "draft" } });
+  const pending = ui.button("Save").props.onClick();
+  const lost = ui.calls.shift();
+  t.mock.timers.tick(10_000);
+  await pending;
+  assert.equal(editing.props.value, "draft");
+  assert.equal(ui.protectClose(), true);
+  assert.equal(ui.button("Discard changes").props.disabled, false);
+  assert.ok(ui.nodes().some(node => node.text.includes("save outcome is unknown")));
+  assert.equal(ui.button("Save").props.disabled, true);
+  await ui.button("Save").props.onClick();
+  assert.equal(ui.calls.length, 0);
+
+  const busyRead = ui.button("Reread original note").props.onClick();
+  ui.calls.shift().reject("picker_busy");
+  await busyRead;
+  assert.equal(ui.button("Save").props.disabled, true);
+
+  const reread = ui.button("Reread original note").props.onClick();
+  const recovery = ui.calls.shift();
+  lost.resolve({ ...lost.args, outcome: "committed" });
+  await nextTick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(editing.props.value, "draft");
+  recovery.resolve({ session: "1", path: "A.md", content: "original", sameBase: true, revision: "fresh" });
+  await reread;
+  const retry = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  assert.deepEqual(save.args, { session: "1", path: "A.md", source: "draft", revision: "fresh" });
+  save.resolve({ ...save.args, outcome: "busy" });
+  await retry;
+  assert.equal(editing.props.value, "draft");
+  assert.equal(ui.button("Save").props.disabled, false);
+});
+
+test("stale and invalidated saves retain the draft and block overwrite", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const otherPath = "Nested/Child.md";
+  const editing = await editableNote(ui, "original", otherPath);
+  const nav = ui.nodes().find(node => node.tag === "nav");
+  const hint = nav.querySelector("p");
+  const child = ui.button(otherPath);
+  const saveButton = ui.button("Save");
+  assert.ok(ui.focused === editing, "editing focuses the draft");
+  assert.equal(nav.props["aria-describedby"], hint.props.id);
+  assert.equal(hint.text, "Cancel editing to switch notes.");
+  editing.props.onInput({ target: { value: "draft" } });
+  await nextTick();
+  assert.equal(hint.text, "Save or discard changes to switch notes.");
+  const pending = saveButton.props.onClick();
+  await nextTick();
+  assert.match(saveButton.props.class, /\bis-pending\b/);
+  const save = ui.calls.shift();
+  save.resolve({ ...save.args, outcome: "stale" });
+  await pending;
+  assert.doesNotMatch(saveButton.props.class, /\bis-pending\b/);
+  assert.equal(hint.text, "Copy any draft text you want to keep, then discard changes to switch notes.");
+  const rereadButton = ui.button("Reread original note");
+  const reread = rereadButton.props.onClick();
+  await nextTick();
+  assert.match(rereadButton.props.class, /\bis-pending\b/);
+  ui.calls.shift().resolve({ session: "1", path: "A.md", content: "external", revision: "new" });
+  await reread;
+  assert.doesNotMatch(rereadButton.props.class, /\bis-pending\b/);
+  assert.doesNotMatch(child.props.class ?? "", /\bis-pending\b/);
+  assert.equal(child.props.disabled, true);
+  assert.equal(child.props["aria-disabled"], true);
+  await child.props.onClick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(ui.button("A.md").props["aria-current"], "true");
+  assert.ok(ui.focused === editing, "blocked navigation leaves focus on the draft");
+  assert.equal(ui.button("Save").props.disabled, true);
+  assert.equal(editing.props.value, "draft");
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
+
+  const failing = ui.button("Reread original note").props.onClick();
+  ui.calls.shift().reject("inactive_session");
+  await failing;
+  assert.equal(ui.button("Save").props.disabled, true);
+  assert.equal(editing.props.value, "draft");
+  assert.equal(ui.protectClose(), true);
+  await ui.button("Discard changes").props.onClick();
+  await nextTick();
+  assert.equal(nav.props["aria-describedby"], undefined);
+  assert.ok(!ui.nodes().includes(hint));
+  assert.equal(child.props.disabled, false);
+  assert.equal(child.props["aria-disabled"], false);
+  assert.ok(ui.focused === ui.nodes().find(node => node.tag === "section"), "discard restores reader focus");
+});
+
+test("durability warning survives a canonical reread of the submitted bytes", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editing = await editableNote(ui, "original");
+  editing.props.onInput({ target: { value: "draft" } });
+  const pending = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  save.resolve({ ...save.args, outcome: "committed_durability_unconfirmed" });
+  await pending;
+  assert.equal(ui.button("Save").props.disabled, true);
+
+  const reread = ui.button("Reread original note").props.onClick();
+  ui.calls.shift().resolve({ session: "1", path: "A.md", content: "draft", revision: "fresh" });
+  await reread;
+  assert.ok(ui.nodes().some(node => node.props.role === "status"
+    && node.text.includes("Durability is unconfirmed") && node.text.includes("present on disk")));
+  assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
 });
