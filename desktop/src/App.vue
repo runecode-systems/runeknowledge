@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import NoteReader from "./NoteReader.vue";
 import { pathGroups } from "./reader";
 import { chooseNotebook, readNote, saveNote, searchNotebook, showSource, type Note, type Notebook, type SearchResults } from "./notebook";
@@ -20,6 +20,82 @@ const notesNav = ref<HTMLElement | null>(null);
 const reader = ref<HTMLElement | null>(null);
 const groups = computed(() => pathGroups(notebook.value?.paths ?? []));
 const breadcrumbs = computed(() => selectedPath.value?.split("/") ?? []);
+
+const keyboardFocus = ref(false);
+function usePointerFocus() { keyboardFocus.value = false; }
+function useKeyboardFocus(event: KeyboardEvent) {
+  if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    keyboardFocus.value = true;
+  }
+}
+
+const notebookLayout = ref<HTMLElement | null>(null);
+const stacked = ref(false);
+const sidebarWidth = ref<number | null>(null);
+const sidebarMin = ref(176);
+const sidebarMax = ref(176);
+const sidebarDefault = ref(176);
+const sidebarCurrent = computed(() => sidebarWidth.value ?? sidebarDefault.value);
+let drag: { handle: HTMLElement; pointer: number; x: number; width: number } | null = null;
+
+function resizeSidebar(width: number) {
+  sidebarWidth.value = Math.max(sidebarMin.value, Math.min(sidebarMax.value, Math.round(width)));
+}
+
+function stopSidebarDrag(event?: PointerEvent) {
+  if (!drag || (event && event.pointerId !== drag.pointer)) return;
+  const { handle, pointer } = drag;
+  drag = null;
+  if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
+}
+
+function measureSidebar() {
+  const layout = notebookLayout.value;
+  stacked.value = window.matchMedia("(max-width: 36rem)").matches;
+  if (!layout || stacked.value) {
+    stopSidebarDrag();
+    return;
+  }
+  const rem = parseFloat(window.getComputedStyle(layout.ownerDocument.documentElement).fontSize);
+  const available = layout.clientWidth;
+  sidebarMin.value = Math.ceil(11 * rem);
+  sidebarMax.value = Math.max(sidebarMin.value, Math.floor(available - 20 * rem));
+  sidebarDefault.value = Math.max(sidebarMin.value, Math.round(available * .27));
+  if (sidebarWidth.value !== null) resizeSidebar(sidebarWidth.value);
+}
+
+watch(notebookLayout, () => {
+  stopSidebarDrag();
+  measureSidebar();
+}, { flush: "post" });
+
+function startSidebarDrag(event: PointerEvent) {
+  if (stacked.value || drag || !event.isPrimary || event.button !== 0) return;
+  const handle = event.currentTarget as HTMLElement;
+  handle.setPointerCapture(event.pointerId);
+  drag = { handle, pointer: event.pointerId, x: event.clientX, width: sidebarCurrent.value };
+}
+
+function moveSidebarDrag(event: PointerEvent) {
+  if (stacked.value || !drag || event.pointerId !== drag.pointer) return;
+  resizeSidebar(drag.width + event.clientX - drag.x);
+}
+
+function resizeSidebarWithKey(event: KeyboardEvent) {
+  if (stacked.value || drag) return;
+  const step = sidebarMin.value / 11;
+  let width: number;
+  switch (event.key) {
+    case "ArrowLeft": width = sidebarCurrent.value - step; break;
+    case "ArrowRight": width = sidebarCurrent.value + step; break;
+    case "Home": width = sidebarMin.value; break;
+    case "End": width = sidebarMax.value; break;
+    default: return;
+  }
+  event.preventDefault();
+  keyboardFocus.value = true;
+  resizeSidebar(width);
+}
 
 interface Draft {
   session: string;
@@ -69,7 +145,7 @@ async function edit() {
   const current = note.value;
   const format = editorFormat.value;
   if (!canEdit.value || !current?.revision || !format || draft.value) return;
-  sourceLine.value = null;
+  sourceMatch.value = null;
   draft.value = { session: current.session, path: current.path, revision: current.revision,
     original: current.content, format };
   draftText.value = format.text;
@@ -209,7 +285,20 @@ async function recover() {
   }
 }
 
-onMounted(() => openButton.value?.focus());
+onMounted(() => {
+  window.addEventListener("pointerdown", usePointerFocus, true);
+  window.addEventListener("keydown", useKeyboardFocus, true);
+  window.addEventListener("resize", measureSidebar);
+  measureSidebar();
+  openButton.value?.focus();
+});
+
+onUnmounted(() => {
+  window.removeEventListener("pointerdown", usePointerFocus, true);
+  window.removeEventListener("keydown", useKeyboardFocus, true);
+  window.removeEventListener("resize", measureSidebar);
+  stopSidebarDrag();
+});
 
 let chooseRequest = 0;
 let readRequest = 0;
@@ -217,13 +306,13 @@ let readOrder = 0;
 
 const query = ref("");
 const submittedQuery = ref("");
-const results = shallowRef<SearchResults | null>(null);
+const results = shallowRef<(SearchResults & { phrase: string }) | null>(null);
 const resultsVisible = ref(false);
 const searching = ref(false);
 const openingSource = ref(false);
 const searchError = ref("");
 const selectedResult = ref<number | null>(null);
-const sourceLine = ref<number | null>(null);
+const sourceMatch = shallowRef<{ line: number; phrase: string } | null>(null);
 const resultsList = ref<HTMLOListElement | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
 const navigationBlocked = computed(() => choosing.value || !!draft.value);
@@ -273,7 +362,7 @@ async function search(phrase: string) {
     const reply = await searchNotebook(session, request, phrase);
     if (!isCurrent()) return;
     if (reply.session !== session || reply.generation !== request) throw new Error("Unexpected search");
-    results.value = reply;
+    results.value = { ...reply, phrase };
   } catch (error) {
     if (!isCurrent()) return;
     if (error === "notebook_changed" || error === "inactive_session") {
@@ -299,6 +388,7 @@ async function openSource(ordinal: number) {
     && notebook.value?.session === session;
   selectedResult.value = ordinal;
   resultsScroll = reader.value?.scrollTop ?? 0;
+  sourceMatch.value = null;
   openingSource.value = true;
   searchError.value = "";
   try {
@@ -310,9 +400,10 @@ async function openSource(ordinal: number) {
     resultsVisible.value = false;
     note.value = reply;
     mode.value = "source";
-    sourceLine.value = hit.line;
+    const match = { line: hit.line, phrase: current.phrase };
+    sourceMatch.value = match;
     await nextTick();
-    if (isCurrent() && !navigationBlocked.value && sourceLine.value === hit.line && mode.value === "source") {
+    if (isCurrent() && !navigationBlocked.value && sourceMatch.value === match && mode.value === "source") {
       const target = reader.value?.querySelector<HTMLElement>("[data-source-line]");
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "center" });
@@ -347,7 +438,7 @@ async function backToResults() {
 function clearNote() {
   ++readRequest;
   note.value = null;
-  sourceLine.value = null;
+  sourceMatch.value = null;
   openingSource.value = false;
   selectedPath.value = null;
   mode.value = "read";
@@ -403,7 +494,7 @@ async function open(path: string) {
   selectedResult.value = null;
   resultsVisible.value = false;
   openingSource.value = false;
-  sourceLine.value = null;
+  sourceMatch.value = null;
   selectedPath.value = path;
   mode.value = "read";
   if (reader.value) reader.value.scrollTop = 0;
@@ -441,7 +532,6 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
   if (choosing.value || draft.value || mode.value === value) return;
   const control = event.currentTarget as HTMLButtonElement;
   const request = readRequest;
-  sourceLine.value = null;
   mode.value = value;
   await nextTick();
   if (request === readRequest && mode.value === value) {
@@ -451,13 +541,13 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
 </script>
 
 <template>
-  <header v-if="notebook" class="toolbar">
+  <header v-if="notebook" class="toolbar" :class="{ 'keyboard-focus': keyboardFocus }">
     <h1>RuneKnowledge</h1>
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="choose">Open Notebook</button>
   </header>
-  <main :class="{ 'has-notebook': notebook }">
+  <main :class="{ 'has-notebook': notebook, 'keyboard-focus': keyboardFocus }">
     <div v-if="!notebook" class="welcome">
       <h1>RuneKnowledge</h1>
       <div v-if="notebookError" role="alert">
@@ -469,8 +559,9 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
         :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="choose">Open Notebook</button>
       <p class="muted" role="status">{{ choosing ? 'Opening Notebook…' : 'Works offline' }}</p>
     </div>
-    <div v-else :key="notebook.session" class="notebook">
-      <nav ref="notesNav" :aria-label="'Notes in ' + notebook.label"
+    <div v-else :key="notebook.session" ref="notebookLayout" class="notebook"
+      :style="sidebarWidth === null ? undefined : { '--sidebar-width': sidebarWidth + 'px' }">
+      <nav id="notebook-notes" ref="notesNav" :aria-label="'Notes in ' + notebook.label"
         :aria-describedby="draft ? 'note-switch-hint' : undefined">
         <h2 class="path-label"><bdi>{{ notebook.label }}</bdi></h2>
         <p v-if="draft" id="note-switch-hint" class="muted">{{ noteSwitchHint }}</p>
@@ -489,6 +580,11 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </ul>
         </template>
       </nav>
+      <div v-if="!stacked" class="sidebar-divider" role="separator" tabindex="0"
+        aria-orientation="vertical" aria-label="Notebook sidebar width" aria-controls="notebook-notes"
+        :aria-valuenow="sidebarCurrent" :aria-valuemin="sidebarMin" :aria-valuemax="sidebarMax"
+        @keydown="resizeSidebarWithKey" @pointerdown="startSidebarDrag" @pointermove="moveSidebarDrag"
+        @pointerup="stopSidebarDrag" @pointercancel="stopSidebarDrag" @lostpointercapture="stopSidebarDrag" />
       <section ref="reader" class="reading-pane" tabindex="0" aria-label="Note contents">
         <div class="reading-column">
           <form class="notebook-search" @submit.prevent="search(query)">
@@ -572,7 +668,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               <p v-if="closeGuardUnavailable" class="muted">Editing is unavailable because the window close guard could not start.</p>
               <p v-else-if="notebook.diagnosticCount" class="muted">Editing requires a complete Notebook inspection.</p>
               <p v-else-if="!editorFormat" class="muted">Mixed line endings or standalone carriage returns require an external editor.</p>
-              <NoteReader :content="note.content" :mode="mode" :line="sourceLine" />
+              <NoteReader :content="note.content" :mode="mode" :line="sourceMatch?.line" :phrase="sourceMatch?.phrase" />
             </template>
             <template v-else-if="!notebook.paths.length">
               <h2>{{ notebook.diagnosticCount ? 'No readable notes found' : 'No Markdown notes found' }}</h2>

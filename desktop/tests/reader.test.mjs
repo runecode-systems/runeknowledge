@@ -138,9 +138,14 @@ const { default: App } = await import(componentUrl("App", {
   "./NoteReader.vue": noteReaderUrl,
 }));
 
+const renderedText = node => node.text + node.children.map(renderedText).join("");
+
 function mount() {
   const root = { children: [] };
   const calls = [];
+  const listeners = new Map();
+  const document = { documentElement: {} };
+  let viewport = 1040;
   let focused;
   function* descendants(node) {
     for (const child of node.children) {
@@ -149,8 +154,14 @@ function mount() {
     }
   }
   function node(tag, text = "") {
+    let captured;
     return markRaw({
       tag, text, children: [], props: {},
+      ownerDocument: document,
+      get clientWidth() { return viewport; },
+      setPointerCapture(id) { captured = id; },
+      hasPointerCapture(id) { return captured === id; },
+      releasePointerCapture() { captured = undefined; },
       focus() { focused = this; },
       scrollIntoView(options) { this.revealOptions = options; },
       querySelector(selector) {
@@ -183,7 +194,24 @@ function mount() {
     },
     remove,
   });
+  function dispatch(type, event = {}) {
+    listeners.get(type)?.callback(event);
+    return nextTick();
+  }
   globalThis.window = {
+    addEventListener(type, callback, capture) { listeners.set(type, { callback, capture }); },
+    removeEventListener(type, callback, capture) {
+      assert.deepEqual(listeners.get(type), { callback, capture });
+      listeners.delete(type);
+    },
+    matchMedia(query) {
+      assert.equal(query, "(max-width: 36rem)");
+      return { matches: viewport <= 576 };
+    },
+    getComputedStyle(element) {
+      assert.equal(element, document.documentElement);
+      return { fontSize: "16px" };
+    },
     __TAURI_INTERNALS__: {
       invoke(command, args) {
         return new Promise((resolve, reject) => calls.push({ command, args, resolve, reject }));
@@ -194,7 +222,8 @@ function mount() {
   app.mount(root);
   const nodes = () => [...descendants(root)];
   return {
-    calls, nodes,
+    calls, nodes, dispatch, listeners,
+    resize(width) { viewport = width; return dispatch("resize"); },
     submitSearch(phrase) {
       if (phrase !== undefined) {
         nodes().find(node => node.tag === "input").props.onInput({ target: { value: phrase } });
@@ -208,7 +237,11 @@ function mount() {
       assert.ok(button, `missing button: ${label}`);
       return button;
     },
-    unmount() { app.unmount(); delete globalThis.window; },
+    unmount() {
+      app.unmount();
+      delete globalThis.window;
+      assert.equal(listeners.size, 0);
+    },
   };
 }
 
@@ -247,9 +280,9 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   const reader = ui.nodes().find(n => n.tag === "section");
   assert.equal(ui.focused, note);
   assert.equal(note.props["aria-current"], "true");
-  assert.ok(ui.nodes().some(n => n.props.role === "heading" && n.text === "Hello"));
-  assert.ok(ui.nodes().some(n => n.tag === "code" && n.text === "\t<img src=x>\r\n"));
-  assert.ok(ui.nodes().some(n => n.tag === "p" && n.text.includes("![remote]")));
+  assert.ok(ui.nodes().some(n => n.props.role === "heading" && renderedText(n) === "Hello"));
+  assert.ok(ui.nodes().some(n => n.tag === "code" && renderedText(n) === "\t<img src=x>\r\n"));
+  assert.ok(ui.nodes().some(n => n.tag === "p" && renderedText(n).includes("![remote]")));
   assert.ok(ui.nodes().every(n => !["img", "a", "script"].includes(n.tag)
     && !["src", "href", "innerHTML"].some(prop => prop in n.props)));
 
@@ -258,7 +291,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   await source.props.onClick({ currentTarget: source });
   assert.equal(ui.focused, source);
   assert.equal(source.props["aria-pressed"], true);
-  assert.equal(ui.nodes().find(n => n.tag === "pre").text, payload);
+  assert.equal(renderedText(ui.nodes().find(n => n.tag === "pre")), payload);
   assert.equal(ui.calls.length, 0);
 
   reader.scrollTop = 75;
@@ -688,6 +721,25 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   ui.calls.shift().resolve(selection("scope", [row.path]));
   await picking;
   assert.ok(ui.nodes().some(node => node.tag === "label" && node.text === "Search this Notebook"));
+  const keyboardFocus = () => !!ui.nodes().find(node => node.tag === "main").props.class?.includes("keyboard-focus");
+  assert.equal(ui.listeners.get("pointerdown").capture, true);
+  assert.equal(ui.listeners.get("keydown").capture, true);
+  const input = ui.nodes().find(node => node.tag === "input");
+  await ui.dispatch("pointerdown", { target: input });
+  input.focus();
+  await ui.dispatch("keydown", { key: "F", target: input });
+  input.props.onInput({ target: { value: "F" } });
+  await nextTick();
+  assert.equal(ui.focused, input);
+  assert.equal(keyboardFocus(), false);
+
+  await ui.dispatch("keydown", { key: "Tab" });
+  assert.equal(keyboardFocus(), true);
+  await ui.dispatch("pointerdown", { target: input });
+  assert.equal(ui.focused, input);
+  assert.equal(keyboardFocus(), false);
+  await ui.dispatch("keydown", { key: "Tab", shiftKey: true });
+  assert.equal(keyboardFocus(), true);
 
   // Form submission is the native Enter-key path.
   const searching = ui.submitSearch(" Friday ");
@@ -700,24 +752,29 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assert.ok(ui.nodes().every(node => node.tag !== "script"));
   const reader = ui.nodes().find(node => node.tag === "section");
   reader.scrollTop = 83;
+  ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
   const show = ui.button(sourceLabel(row));
   show.focus();
+  await ui.dispatch("keydown", { key: "Enter" });
   const opening = show.props.onClick();
   const open = ui.calls.shift();
   assert.equal(open.command, "show_source");
   assert.deepEqual(open.args, { session: "scope", generation: search.args.order, ordinal: 0, order: 1 });
   const before = "\uFEFFheading\r\n" + "Earlier\n".repeat(201);
-  const line = "Standalone\r Friday ";
+  const line = "Standalone\r Friday  Friday friday, unsent";
   const content = before + line;
   open.resolve(sourceReply(open, row, content));
   await opening;
   assert.equal(ui.button("Source").props["aria-pressed"], true);
   const target = ui.focused;
-  assert.equal(target.text, line);
+  assert.equal(renderedText(target), line);
   assert.equal(target.props.tabindex, "-1");
+  assert.equal(target.props["aria-label"], `Line 203: ${line}`);
   assert.deepEqual(target.revealOptions, { block: "center" });
+  assert.equal(keyboardFocus(), true);
+  assert.deepEqual(ui.nodes().filter(node => node.tag === "mark").map(renderedText), [" Friday ", " Friday "]);
   const pre = ui.nodes().find(node => node.tag === "pre");
-  assert.equal(pre.children.map(node => node.text).join(""), content);
+  assert.equal(renderedText(pre), content);
 
   reader.scrollTop = 1700;
   ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
@@ -725,8 +782,41 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assert.equal(ui.nodes().find(node => node.tag === "input").props.value, " Friday ");
   assert.equal(ui.focused, ui.button(sourceLabel(row)));
   assert.equal(ui.focused.props["aria-current"], "true");
+  assert.equal(keyboardFocus(), true);
+  assert.ok(ui.nodes().every(node => node.tag !== "mark"));
   assert.equal(reader.scrollTop, 83);
   assert.equal(ui.calls.length, 0);
+});
+
+test("search decoration caps repeated matches and preserves literal Markdown", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("A.md", 2);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("scope", [row.path]));
+  await picking;
+
+  const searching = ui.submitSearch("x");
+  const search = ui.calls.shift();
+  search.resolve(searchReply(search, [row]));
+  await searching;
+  const opening = ui.button(sourceLabel(row)).props.onClick();
+  const open = ui.calls.shift();
+  const line = "x".repeat(100_000) + "\rX😀x";
+  const content = "\uFEFF  ```\r\n" + line;
+  open.resolve(sourceReply(open, row, content));
+  await opening;
+
+  function assertCappedText(label) {
+    const pre = ui.nodes().find(node => node.props["aria-label"] === label);
+    assert.ok(pre);
+    assert.equal(ui.nodes().filter(node => node.tag === "mark").length, 256);
+    assert.equal(renderedText(pre), content);
+  }
+  assertCappedText("Markdown source");
+  const read = ui.button("Read");
+  await read.props.onClick({ currentTarget: read });
+  assertCappedText("Literal Markdown preview");
 });
 
 test("stale results offer explicit refresh and expired search and source replies are ignored", async t => {
@@ -762,12 +852,12 @@ test("stale results offer explicit refresh and expired search and source replies
   const oldSource = ui.calls.shift();
   const read = ui.button("B.md").props.onClick();
   const note = ui.calls.shift();
-  note.resolve({ session: "old", path: "B.md", content: "ordinary note" });
+  note.resolve({ session: "old", path: "B.md", content: "ordinary note Friday" });
   await read;
   oldSource.resolve(sourceReply(oldSource, row, "A\nFriday"));
   await pending;
-  assert.ok(ui.nodes().some(node => node.text === "ordinary note"));
-  assert.ok(ui.nodes().every(node => !("data-source-line" in node.props)));
+  assert.ok(ui.nodes().some(node => node.tag === "p" && renderedText(node) === "ordinary note Friday"));
+  assert.ok(ui.nodes().every(node => node.tag !== "mark" && !("data-source-line" in node.props)));
 
   const late = ui.submitSearch("old session");
   const lateSearch = ui.calls.shift();
@@ -805,8 +895,8 @@ test("search distinguishes incomplete and empty, and Back is blocked throughout 
   const open = ui.calls.shift();
   open.resolve(sourceReply(open, row, "heading\r\nFriday\r\nlast", "editable"));
   await opening;
-  assert.equal(ui.focused.text, "Friday");
-  assert.equal(ui.nodes().find(node => node.tag === "pre").children.map(node => node.text).join(""),
+  assert.equal(renderedText(ui.focused), "Friday");
+  assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")),
     "heading\r\nFriday\r\nlast");
   await ui.button("Edit Source").props.onClick();
   assert.equal(ui.button("Back to results").props.disabled, true);
@@ -815,7 +905,123 @@ test("search distinguishes incomplete and empty, and Back is blocked throughout 
   assert.equal(ui.calls.length, 0);
   assert.ok(ui.nodes().some(node => node.tag === "textarea"));
   await ui.button("Cancel").props.onClick();
-  assert.ok(ui.nodes().every(node => !("data-source-line" in node.props)));
+  assert.ok(ui.nodes().every(node => node.tag !== "mark" && !("data-source-line" in node.props)));
   await ui.button("Back to results").props.onClick();
   assert.equal(ui.focused, ui.button(sourceLabel(row)));
+});
+
+test("Notebook separator handles bounded pointer and keyboard resize and the stacked breakpoint", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", ["A.md"]));
+  await picking;
+  const layout = () => ui.nodes().find(node => node.props.class === "notebook");
+  const divider = () => ui.nodes().find(node => node.props.role === "separator");
+  const values = () => ["min", "now", "max"].map(key => divider().props["aria-value" + key]);
+  const pointer = (handler, clientX, pointerId = 1) => divider().props[handler]({
+    currentTarget: divider(), pointerId, clientX, button: 0, isPrimary: true,
+  });
+  async function key(key) {
+    let prevented = false;
+    divider().props.onKeydown({ key, preventDefault() { prevented = true; } });
+    await nextTick();
+    assert.equal(prevented, true);
+  }
+
+  assert.deepEqual(values(), [176, 281, 720]);
+  assert.equal(layout().props.style, undefined);
+  assert.equal(divider().props["aria-orientation"], "vertical");
+  assert.equal(divider().props["aria-controls"], ui.nodes().find(node => node.tag === "nav").props.id);
+  assert.ok(divider().props["aria-label"]);
+  assert.equal(divider().props.tabindex, "0");
+
+  pointer("onPointerdown", 283);
+  assert.equal(divider().hasPointerCapture(1), true);
+  pointer("onPointermove", 400, 2);
+  await nextTick();
+  assert.equal(values()[1], 281);
+  pointer("onPointermove", 383);
+  await nextTick();
+  assert.equal(layout().props.style["--sidebar-width"], "381px");
+  pointer("onPointermove", 2000);
+  pointer("onPointercancel", 2000);
+  pointer("onPointermove", 0);
+  await nextTick();
+  assert.deepEqual(values(), [176, 720, 720]);
+  assert.equal(divider().hasPointerCapture(1), false);
+
+  pointer("onPointerdown", 720);
+  pointer("onPointermove", -100);
+  divider().releasePointerCapture(1);
+  pointer("onLostpointercapture", -100);
+  pointer("onPointermove", 700);
+  await nextTick();
+  assert.equal(values()[1], 176);
+  pointer("onPointerdown", 176);
+  pointer("onPointerup", 176);
+  assert.equal(divider().hasPointerCapture(1), false);
+
+  divider().focus();
+  await key("ArrowRight");
+  assert.equal(values()[1], 192);
+  assert.ok(ui.nodes().find(node => node.tag === "main").props.class.includes("keyboard-focus"));
+  await key("ArrowLeft");
+  assert.equal(values()[1], 176);
+  await key("End");
+  assert.equal(values()[1], 720);
+  await ui.resize(800);
+  assert.deepEqual(values(), [176, 480, 480]);
+  await key("Home");
+  assert.equal(values()[1], 176);
+  await key("ArrowRight");
+  pointer("onPointerdown", 192);
+  const handle = divider();
+  await ui.resize(576);
+  assert.equal(divider(), undefined);
+  assert.equal(handle.hasPointerCapture(1), false);
+  await ui.resize(820);
+  assert.deepEqual(values(), [176, 192, 500]);
+});
+
+test("verified literal marks survive view toggles and preserve preview blocks and inert text", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("A.md", 1);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", [row.path]));
+  await picking;
+  const phrase = "種🧭.[X]";
+  const marks = () => ui.nodes().filter(node => node.tag === "mark");
+  const toggle = label => ui.button(label).props.onClick({ currentTarget: ui.button(label) });
+  const cases = [
+    [
+      `# ${phrase}\n\nA <img src=x> ${phrase} and 種🧭.[x]\n\n- ${phrase}\n\n4. ${phrase}\n\n> ${phrase}\n\n~~~\n${phrase}\n~~~`,
+      ["div", "p", "li", "li", "blockquote", "code"],
+    ],
+    [`<script>${phrase}</script>\n# ${phrase}`, ["pre", "pre"]],
+  ];
+  for (const [content, parents] of cases) {
+    const searching = ui.submitSearch(phrase);
+    const lookup = ui.calls.shift();
+    await nextTick();
+    assert.equal(marks().length, 0);
+    lookup.resolve(searchReply(lookup, [row]));
+    await searching;
+    const opening = ui.button(sourceLabel(row)).props.onClick();
+    const source = ui.calls.shift();
+    assert.equal(marks().length, 0);
+    source.resolve(sourceReply(source, row, content));
+    await opening;
+    assert.equal(marks().length, 1);
+    assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), content);
+    await toggle("Read");
+    assert.deepEqual(marks().map(mark => mark.parent.tag), parents);
+    assert.ok(marks().every(mark => renderedText(mark) === phrase));
+    assert.ok(ui.nodes().every(node => node.tag !== "script" && node.tag !== "img"));
+    if (parents[0] === "pre") assert.equal(renderedText(marks()[0].parent), content);
+    await toggle("Source");
+    assert.equal(marks().length, 1);
+    assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), content);
+  }
 });
