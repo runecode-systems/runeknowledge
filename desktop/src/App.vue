@@ -45,15 +45,20 @@ const editorFormat = computed(() => note.value ? editableSource(note.value.conte
 const source = computed(() => draft.value ? exactSource(draft.value.format, draftText.value) : null);
 const dirty = computed(() => draft.value !== null && source.value !== draft.value.original);
 const noteSwitchHint = computed(() => {
-  if (!dirty.value && !composing.value) return "Cancel editing to switch notes.";
   if (draft.value?.result) return "Copy any draft text you want to keep, then discard changes to switch notes.";
+  if (!dirty.value && !composing.value) return "Cancel editing to switch notes.";
   return "Save or discard changes to switch notes.";
+});
+const closeHint = computed(() => {
+  if (draft.value?.result === "invalidated") return "Copy any draft text you want to keep, then discard your draft before closing.";
+  if (draft.value?.result) return "Reread the original note or discard your draft before closing.";
+  return "Finish saving or discard your draft before closing.";
 });
 const canEdit = computed(() => !props.closeGuardUnavailable && !choosing.value && !reading.value
   && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
 
 function protectClose() {
-  if (!dirty.value && !saving.value && !recovering.value && !composing.value) return false;
+  if (!draft.value?.result && !dirty.value && !saving.value && !recovering.value && !composing.value) return false;
   closeBlocked.value = true;
   return true;
 }
@@ -351,7 +356,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             </ol>
             <h2 class="note-title path-label"><bdi>{{ breadcrumbs.at(-1) }}</bdi></h2>
           </template>
-          <p v-if="closeBlocked" role="status">Finish saving or discard your draft before closing.</p>
+          <p v-if="closeBlocked" role="status">{{ closeHint }}</p>
           <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
           <div v-if="draft" class="source-editor">
             <label for="source-draft">Markdown source</label>
@@ -366,7 +371,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 :class="{ 'is-pending': recovering }" type="button"
                 :disabled="recovering || composing" @click="recover">Reread original note</button>
               <button class="control" type="button" :disabled="saving || recovering" @click="discard">
-                {{ dirty || composing ? 'Discard changes' : 'Cancel' }}
+                {{ draft.result || dirty || composing ? 'Discard changes' : 'Cancel' }}
               </button>
             </div>
             <div v-if="external">

@@ -22,8 +22,6 @@ impl EditableSource {
             .map_err(|_| Error::Invalid("invalid Markdown filename"))?;
         let notebook = Notebook {
             root: root.to_owned(),
-            // A distinct open file description makes flock contention apply
-            // even if two snapshots came from the same selected descriptor.
             directory: open_child(directory, c".", Access::Read)?,
         };
         let (original, generation, bytes) = pinned_snapshot(&notebook, &name)?;
@@ -60,9 +58,15 @@ impl EditableSource {
         checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
     ) -> Result<Save, Error> {
         check_line_endings(source)?;
+        // Each save needs its own open file description for flock contention,
+        // even when concurrent callers share this snapshot.
+        let notebook = Notebook {
+            root: self.notebook.root.clone(),
+            directory: open_child(&self.notebook.directory, c".", Access::Read)?,
+        };
         commit(
-            &self.notebook,
-            &Child::At(&self.notebook.directory, self.name.clone()),
+            &notebook,
+            &Child::At(&notebook.directory, self.name.clone()),
             0..self.source.len(),
             self.source.as_bytes(),
             source.as_bytes(),
@@ -423,6 +427,30 @@ mod tests {
             read(&fixture.root, OsStr::new(NAME)).unwrap(),
             EDIT.as_bytes()
         );
+    }
+
+    #[test]
+    fn overlapping_saves_from_same_snapshot_are_busy_then_stale() {
+        let (fixture, snapshot) = fixture();
+        let target = fixture.root.join(NAME);
+        const OTHER_EDIT: &str = "another edit";
+        let mut contender = None;
+
+        let winner = snapshot.save_with(EDIT, |step| {
+            if matches!(step, SaveStep::Stage) {
+                // Stage runs with the directory locked and before any write.
+                contender = Some(std::thread::scope(|scope| {
+                    scope.spawn(|| snapshot.save(OTHER_EDIT)).join().unwrap()
+                }));
+                assert_eq!(fs::read(&target).unwrap(), SOURCE.as_bytes());
+            }
+            Ok(())
+        });
+
+        assert!(matches!(contender, Some(Err(Error::Busy))), "{contender:?}");
+        assert_eq!(winner.unwrap(), Save::Committed);
+        assert!(matches!(snapshot.save(OTHER_EDIT), Err(Error::Stale)));
+        assert_eq!(fs::read(&target).unwrap(), EDIT.as_bytes());
     }
 
     #[test]

@@ -435,6 +435,36 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   assert.ok(ui.button("Edit Source"));
 });
 
+test("a failed refresh after commit still guards close when the draft matches the old source", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editing = await editableNote(ui, "original");
+  editing.props.onInput({ target: { value: "committed edit" } });
+  const pending = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  save.resolve({ ...save.args, outcome: "committed" });
+  await new Promise(setImmediate);
+  const refresh = ui.calls.shift();
+  assert.equal(refresh.command, "read_note");
+  assert.deepEqual(refresh.args, { session: "1", path: "A.md", order: 2, recover: "first" });
+  refresh.reject("read_failed");
+  await pending;
+  assert.ok(ui.nodes().some(node => node.text === "Saved, but the note could not be refreshed."));
+
+  editing.props.onInput({ target: { value: "original" } });
+  await nextTick();
+  assert.equal(ui.protectClose(), true);
+  await nextTick();
+  assert.ok(ui.nodes().some(node => node.text === "Reread the original note or discard your draft before closing."));
+  assert.ok(ui.nodes().some(node => node.text === "Copy any draft text you want to keep, then discard changes to switch notes."));
+  assert.equal(ui.button("Save").props.disabled, true);
+  await ui.button("Discard changes").props.onClick();
+  await nextTick();
+  assert.equal(ui.protectClose(), false);
+  assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
+  assert.equal(ui.calls.length, 0);
+});
+
 test("missing acknowledgement times out and ignores a late reply during recovery", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const ui = mount();
