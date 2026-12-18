@@ -1,0 +1,654 @@
+//! A whole-source edit bound to the selected directory and original note.
+
+use super::*;
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+
+/// A verified, existing direct-child note. Both inodes stay pinned for the
+/// lifetime of the snapshot, including while resolving an uncertain save.
+pub struct EditableSource {
+    notebook: Notebook,
+    name: CString,
+    _original: File,
+    generation: Metadata,
+    source: String,
+}
+
+impl EditableSource {
+    pub fn capture(root: &Path, directory: &File, name: &str) -> Result<Self, Error> {
+        let path = direct_markdown_name(relative_path(OsStr::new(name))?.as_ref())?;
+        let name = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| Error::Invalid("invalid Markdown filename"))?;
+        let notebook = Notebook {
+            root: root.to_owned(),
+            // A distinct open file description makes flock contention apply
+            // even if two snapshots came from the same selected descriptor.
+            directory: open_child(directory, c".", Access::Read)?,
+        };
+        let (original, generation, bytes) = pinned_snapshot(&notebook, &name)?;
+        let source =
+            String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+        check_line_endings(&source)?;
+        Ok(Self {
+            notebook,
+            name,
+            _original: original,
+            generation,
+            source,
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn same_base(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.notebook.root == other.notebook.root
+            && same_generation(&self.generation, &other.generation)
+            && self.source == other.source
+    }
+
+    pub fn save(&self, source: &str) -> Result<Save, Error> {
+        self.save_with(source, |_| Ok(()))
+    }
+
+    fn save_with(
+        &self,
+        source: &str,
+        checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+    ) -> Result<Save, Error> {
+        check_line_endings(source)?;
+        commit(
+            &self.notebook,
+            &Child::At(&self.notebook.directory, self.name.clone()),
+            0..self.source.len(),
+            self.source.as_bytes(),
+            source.as_bytes(),
+            checkpoint,
+            |notebook, latest, _| {
+                check_root(notebook)?;
+                if !same_generation(&self.generation, latest) {
+                    return Err(Error::Stale);
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+fn check_line_endings(source: &str) -> Result<(), Error> {
+    let mut bytes = source.bytes();
+    let mut previous = None;
+    while let Some(byte) = bytes.next() {
+        let crlf = match byte {
+            b'\r' if bytes.next() == Some(b'\n') => true,
+            b'\n' => false,
+            b'\r' => return Err(Error::Invalid("standalone carriage return")),
+            _ => continue,
+        };
+        if previous.is_some_and(|ending| ending != crlf) {
+            return Err(Error::Invalid("mixed line endings"));
+        }
+        previous = Some(crlf);
+    }
+    Ok(())
+}
+
+fn check_root(notebook: &Notebook) -> Result<(), Error> {
+    // Even a permission failure prevents proving this pathname still refers
+    // to the selected directory.
+    notebook.check_root().map_err(|_| Error::Stale)
+}
+
+fn pinned_snapshot(notebook: &Notebook, name: &CStr) -> Result<(File, Metadata, Vec<u8>), Error> {
+    check_root(notebook)?;
+    let directory = &notebook.directory;
+    let mut file =
+        open_child(directory, name, Access::Read).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => Error::Stale,
+            _ if error
+                .raw_os_error()
+                .zip(FLAGS)
+                .is_some_and(|(code, flags)| code == flags.symlink_loop) =>
+            {
+                Error::Stale
+            }
+            _ => Error::Io(error),
+        })?;
+    let before = file.metadata()?;
+    check_target(&before).map_err(|_| Error::Stale)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    if !same_generation(&before, &after)
+        || bytes.len() as u64 != after.len()
+        || !owns_child(directory, name, &after)
+    {
+        return Err(Error::Stale);
+    }
+    check_root(notebook)?;
+    Ok((file, after, bytes))
+}
+
+pub(super) enum Child<'a> {
+    Path(PathBuf),
+    At(&'a File, CString),
+}
+
+impl<'a> Child<'a> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn as_path(&self) -> &Path {
+        match self {
+            Self::Path(path) => path,
+            Self::At(..) => unreachable!("the index uses path-based staging"),
+        }
+    }
+
+    pub(super) fn is_pinned(&self) -> bool {
+        matches!(self, Self::At(..))
+    }
+
+    pub(super) fn sibling(&self, root: &Path, name: &str) -> Self {
+        match self {
+            Self::Path(_) => Self::Path(root.join(name)),
+            Self::At(directory, _) => Self::At(directory, CString::new(name).unwrap()),
+        }
+    }
+
+    pub(super) fn snapshot(&self, notebook: &Notebook) -> Result<(Metadata, Vec<u8>), Error> {
+        match self {
+            Self::Path(path) => notebook.snapshot(path),
+            Self::At(_, name) => {
+                pinned_snapshot(notebook, name).map(|(_, metadata, bytes)| (metadata, bytes))
+            }
+        }
+    }
+
+    pub(super) fn create(&self) -> io::Result<File> {
+        match self {
+            Self::Path(path) => OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path),
+            Self::At(directory, name) => open_child(directory, name, Access::Create),
+        }
+    }
+
+    pub(super) fn owns(&self, file: &File) -> bool {
+        let Ok(opened) = file.metadata() else {
+            return false;
+        };
+        match self {
+            Self::Path(path) => {
+                fs::symlink_metadata(path).is_ok_and(|entry| same_identity(&opened, &entry))
+            }
+            Self::At(directory, name) => owns_child(directory, name, &opened),
+        }
+    }
+
+    pub(super) fn rename(&self, target: &Self) -> io::Result<()> {
+        match (self, target) {
+            (Self::Path(from), Self::Path(to)) => fs::rename(from, to),
+            (Self::At(directory, from), Self::At(destination, to)) => {
+                // SAFETY: Both descriptors are live and names are NUL-terminated.
+                status(unsafe {
+                    renameat(
+                        directory.as_raw_fd(),
+                        from.as_ptr(),
+                        destination.as_raw_fd(),
+                        to.as_ptr(),
+                    )
+                })
+            }
+            _ => unreachable!("staging always uses the target's addressing mode"),
+        }
+    }
+
+    pub(super) fn remove(&self) -> io::Result<()> {
+        match self {
+            Self::Path(path) => fs::remove_file(path),
+            Self::At(directory, name) => {
+                // SAFETY: The descriptor is live and the name is NUL-terminated.
+                status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
+            }
+        }
+    }
+}
+
+// Darwin sys/fcntl.h and Linux fcntl headers. The arm64 Linux ABI
+// overrides O_NOFOLLOW from asm-generic.
+struct Flags {
+    create_exclusive: c_int,
+    nofollow: c_int,
+    nonblock: c_int,
+    cloexec: c_int,
+    symlink_loop: c_int,
+}
+
+#[cfg(target_os = "macos")]
+const FLAGS: Option<Flags> = Some(Flags {
+    create_exclusive: 0x200 | 0x800,
+    nofollow: 0x100,
+    nonblock: 0x4,
+    cloexec: 0x1000000,
+    symlink_loop: 62,
+});
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+const FLAGS: Option<Flags> = Some(Flags {
+    create_exclusive: 0o100 | 0o200,
+    nofollow: if cfg!(target_arch = "aarch64") {
+        0x8000
+    } else {
+        0x20000
+    },
+    nonblock: 0o4000,
+    cloexec: 0o2000000,
+    symlink_loop: 40,
+});
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+)))]
+const FLAGS: Option<Flags> = None;
+
+enum Access {
+    Read,
+    Create,
+    #[cfg(target_os = "linux")]
+    Identity,
+}
+
+unsafe extern "C" {
+    fn openat(directory: c_int, name: *const c_char, flags: c_int, ...) -> c_int;
+    fn renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> c_int;
+    fn unlinkat(directory: c_int, name: *const c_char, flags: c_int) -> c_int;
+}
+
+fn open_child(directory: &File, name: &CStr, access: Access) -> io::Result<File> {
+    let flags = FLAGS.ok_or(io::ErrorKind::Unsupported)?;
+    const WRITE_ONLY: c_int = 1;
+    #[cfg(target_os = "linux")]
+    const O_PATH: c_int = 0o10000000;
+    let (access_flags, mode): (c_int, c_int) = match access {
+        Access::Read => (flags.nonblock, 0),
+        Access::Create => (WRITE_ONLY | flags.create_exclusive, 0o600),
+        #[cfg(target_os = "linux")]
+        Access::Identity => (O_PATH, 0),
+    };
+    // SAFETY: The descriptor and C string remain live. mode is promoted to int.
+    let fd = unsafe {
+        openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            access_flags | flags.nofollow | flags.cloexec,
+            mode,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn status(result: c_int) -> io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn owns_child(directory: &File, name: &CStr, expected: &Metadata) -> bool {
+    open_child(directory, name, Access::Identity)
+        .and_then(|file| file.metadata())
+        .is_ok_and(|entry| same_identity(expected, &entry))
+}
+
+#[cfg(target_os = "macos")]
+fn owns_child(directory: &File, name: &CStr, expected: &Metadata) -> bool {
+    use std::ffi::{c_ulong, c_void};
+
+    #[repr(C)]
+    struct AttrList {
+        count: u16,
+        reserved: u16,
+        groups: [u32; 5],
+    }
+
+    unsafe extern "C" {
+        fn getattrlistat(
+            dir: c_int,
+            name: *const c_char,
+            attrs: *mut AttrList,
+            buffer: *mut c_void,
+            size: usize,
+            options: c_ulong,
+        ) -> c_int;
+    }
+
+    // sys/attr.h packs result fields on 4-byte boundaries. Query identity
+    // without reopening a possibly unreadable temp file or following symlinks.
+    const ATTR_CMN_DEVID: u32 = 0x2;
+    const ATTR_CMN_FILEID: u32 = 0x02000000;
+    const FSOPT_NOFOLLOW: c_ulong = 1;
+    let mut attrs = AttrList {
+        count: 5,
+        reserved: 0,
+        groups: [ATTR_CMN_DEVID | ATTR_CMN_FILEID, 0, 0, 0, 0],
+    };
+    let mut result = [0_u32; 4];
+    // SAFETY: The descriptor, C string, attribute list and buffer are live and
+    // the provided buffer length is its exact byte size.
+    let code = unsafe {
+        getattrlistat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            &mut attrs,
+            result.as_mut_ptr().cast(),
+            size_of_val(&result),
+            FSOPT_NOFOLLOW,
+        )
+    };
+    code == 0
+        && result[0] == 16
+        && u64::from(result[1]) == expected.dev()
+        && (u64::from(result[2]) | (u64::from(result[3]) << 32)) == expected.ino()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn owns_child(_: &File, _: &CStr, _: &Metadata) -> bool {
+    false
+}
+
+#[cfg(all(
+    test,
+    any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    )
+))]
+mod tests {
+    use super::*;
+    use crate::fixture::Fixture;
+    use std::os::unix::fs::symlink;
+
+    const SOURCE: &str = "\u{feff}first\r\n\t種 🧭  ";
+    const EDIT: &str = "\u{feff}first\r\n\t新 🧭  ";
+    const NAME: &str = "Note.md";
+
+    fn fixture() -> (Fixture, EditableSource) {
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join(NAME), SOURCE).unwrap();
+        let selected = File::open(&fixture.root).unwrap();
+        let snapshot = EditableSource::capture(&fixture.root, &selected, NAME).unwrap();
+        (fixture, snapshot)
+    }
+
+    #[test]
+    fn exact_source_unchanged_permissions_and_cli_lock() {
+        let fixture = Fixture::new();
+        let note = fixture.root.join(NAME);
+        fs::write(&note, SOURCE).unwrap();
+        fs::set_permissions(&note, Permissions::from_mode(0o640)).unwrap();
+        let directory = File::open(&fixture.root).unwrap();
+        let snapshot = EditableSource::capture(&fixture.root, &directory, NAME).unwrap();
+        let same_directory = File::open(&fixture.root).unwrap();
+        let lock = DirectoryLock::acquire(&same_directory).unwrap();
+        assert!(matches!(snapshot.save(EDIT), Err(Error::Busy)));
+        drop(lock);
+
+        let inode = fs::metadata(&note).unwrap().ino();
+        assert_eq!(snapshot.save(SOURCE).unwrap(), Save::Unchanged);
+        assert_eq!(fs::metadata(&note).unwrap().ino(), inode);
+        assert_eq!(snapshot.save(EDIT).unwrap(), Save::Committed);
+        assert_ne!(fs::metadata(&note).unwrap().ino(), inode);
+        assert_eq!(fs::metadata(&note).unwrap().mode() & 0o777, 0o640);
+        assert_eq!(
+            read(&fixture.root, OsStr::new(NAME)).unwrap(),
+            EDIT.as_bytes()
+        );
+    }
+
+    #[test]
+    fn rejects_missing_changed_replaced_and_unsafe_targets_even_for_noop() {
+        for replacement in [
+            "missing",
+            "same",
+            "changed",
+            "symlink",
+            "hardlink",
+            "invalid UTF-8",
+        ] {
+            let (fixture, snapshot) = fixture();
+            let target = fixture.root.join(NAME);
+            let outside = fixture.scratch().join("outside.md");
+            fs::write(&outside, SOURCE).unwrap();
+            fs::remove_file(&target).unwrap();
+            match replacement {
+                "missing" => {}
+                "same" => fs::write(&target, SOURCE).unwrap(),
+                "changed" => fs::write(&target, "external").unwrap(),
+                "symlink" => symlink(&outside, &target).unwrap(),
+                "hardlink" => fs::hard_link(&outside, &target).unwrap(),
+                _ => fs::write(&target, [0xff]).unwrap(),
+            }
+            let external = fs::read(&target).ok();
+            assert!(
+                matches!(snapshot.save(SOURCE), Err(Error::Stale)),
+                "{replacement}"
+            );
+            assert_eq!(fs::read(&target).ok(), external);
+            assert_eq!(fs::read(&outside).unwrap(), SOURCE.as_bytes());
+            assert_eq!(
+                fs::read_dir(&fixture.root).unwrap().count(),
+                usize::from(external.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn root_replacement_never_redirects_commit_or_cleanup() {
+        for step in [
+            None,
+            Some(SaveStep::Stage),
+            Some(SaveStep::Write),
+            Some(SaveStep::Rename),
+        ] {
+            for alias in [false, true] {
+                let (fixture, snapshot) = fixture();
+                let moved = fixture.scratch().join("moved");
+                let outside = fixture.scratch().join("outside");
+                let replace = || -> io::Result<()> {
+                    fs::rename(&fixture.root, &moved)?;
+                    fs::create_dir(&outside)?;
+                    fs::write(outside.join(NAME), SOURCE)?;
+                    if alias {
+                        symlink(&outside, &fixture.root)?;
+                    } else {
+                        fs::rename(&outside, &fixture.root)?;
+                    }
+                    Ok(())
+                };
+                if step.is_none() {
+                    replace().unwrap();
+                }
+                let result = snapshot.save_with(EDIT, |at| {
+                    if step == Some(at) {
+                        replace()?;
+                    }
+                    Ok(())
+                });
+                assert!(matches!(result, Err(Error::Stale)), "{step:?}, {alias}");
+                for root in [&moved, &fixture.root] {
+                    assert_eq!(fs::read(root.join(NAME)).unwrap(), SOURCE.as_bytes());
+                    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn leaves_a_substituted_temp_file_alone() {
+        let (fixture, snapshot) = fixture();
+        let temp = fixture
+            .root
+            .join(format!(".rk-{}-0.tmp", std::process::id()));
+        let result = snapshot.save_with(EDIT, |step| {
+            if step == SaveStep::Rename {
+                fs::remove_file(&temp)?;
+                fs::write(&temp, "someone else's file")?;
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Stale)));
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "someone else's file");
+        assert_eq!(fs::read_to_string(fixture.root.join(NAME)).unwrap(), SOURCE);
+    }
+    #[test]
+    fn rejects_in_place_staged_changes_before_sync() {
+        let (fixture, snapshot) = fixture();
+        let temp = fixture
+            .root
+            .join(format!(".rk-{}-0.tmp", std::process::id()));
+        let result = snapshot.save_with(EDIT, |step| {
+            if step == SaveStep::TempSync {
+                fs::write(&temp, "external bytes")?;
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Stale)));
+        assert!(!temp.exists());
+        assert_eq!(fs::read_to_string(fixture.root.join(NAME)).unwrap(), SOURCE);
+    }
+
+    #[test]
+    fn ancestor_alias_cannot_redirect_save() {
+        let fixture = Fixture::new();
+        let parent = fixture.root.join("parent");
+        let root = parent.join("notes");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(NAME), SOURCE).unwrap();
+        let snapshot = EditableSource::capture(&root, &File::open(&root).unwrap(), NAME).unwrap();
+        let other = fixture.root.join("other");
+        fs::create_dir_all(other.join("notes")).unwrap();
+        fs::write(other.join("notes").join(NAME), SOURCE).unwrap();
+        let moved = fixture.root.join("moved");
+        let result = snapshot.save_with(EDIT, |step| {
+            if step == SaveStep::Rename {
+                fs::rename(&parent, &moved)?;
+                symlink(&other, &parent)?;
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Stale)));
+        for parent in [other, moved] {
+            assert_eq!(
+                fs::read(parent.join("notes").join(NAME)).unwrap(),
+                SOURCE.as_bytes()
+            );
+            assert_eq!(fs::read_dir(parent.join("notes")).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn invalid_replacements_and_known_rename_failure_preserve_original() {
+        let (fixture, snapshot) = fixture();
+        let note = fixture.root.join(NAME);
+        for source in ["one\r\ntwo\n", "one\rtwo"] {
+            assert!(matches!(snapshot.save(source), Err(Error::Invalid(_))));
+        }
+        let result = snapshot.save_with(EDIT, |step| {
+            if step == SaveStep::Rename {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        });
+        assert!(
+            matches!(result, Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read(&note).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rejects_an_in_place_original_edit_before_rename() {
+        let (fixture, snapshot) = fixture();
+        let note = fixture.root.join(NAME);
+        let original_inode = fs::metadata(&note).unwrap().ino();
+        let result = snapshot.save_with(EDIT, |step| {
+            if step == SaveStep::Rename {
+                fs::write(&note, b"external")?;
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Stale)));
+        assert_eq!(fs::read(&note).unwrap(), b"external");
+        assert_eq!(fs::metadata(&note).unwrap().ino(), original_inode);
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn faults_classify_precommit_ambiguous_and_durability_outcomes() {
+        for fail in [
+            SaveStep::Write,
+            SaveStep::TempSync,
+            SaveStep::Rename,
+            SaveStep::ParentSync,
+        ] {
+            for renamed in [false, true] {
+                if renamed && fail != SaveStep::Rename {
+                    continue;
+                }
+                let (fixture, snapshot) = fixture();
+                let note = fixture.root.join(NAME);
+                let result = snapshot.save_with(EDIT, |step| {
+                    if step != fail {
+                        return Ok(());
+                    }
+                    if renamed {
+                        fs::rename(
+                            fixture
+                                .root
+                                .join(format!(".rk-{}-0.tmp", std::process::id())),
+                            &note,
+                        )?;
+                    }
+                    if step == SaveStep::Rename || step == SaveStep::ParentSync {
+                        Err(io::Error::other("injected uncertain outcome"))
+                    } else {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    }
+                });
+                assert!(match fail {
+                    SaveStep::Rename => matches!(result, Err(Error::Unknown(_))),
+                    SaveStep::ParentSync =>
+                        matches!(result, Err(Error::CommittedDurabilityUnconfirmed(_))),
+                    _ => matches!(result, Err(Error::Io(_))),
+                });
+                let expected = if renamed || fail == SaveStep::ParentSync {
+                    EDIT
+                } else {
+                    SOURCE
+                };
+                assert_eq!(fs::read(&note).unwrap(), expected.as_bytes());
+                assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+            }
+        }
+    }
+}

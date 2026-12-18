@@ -167,16 +167,16 @@ impl<'a> Cache<'a> {
         checkpoint: &mut impl FnMut(SaveStep) -> io::Result<()>,
     ) -> Result<(), IndexError> {
         self.recheck_generation(original, notebook)?;
-        let staged_path = metadata(&staged.path)?.ok_or(Error::Stale)?;
+        let staged_path = metadata(staged.path.as_path())?.ok_or(Error::Stale)?;
         if !same_generation(staged_before, &staged_path) || staged_path.nlink() != 1 {
             return Err(Error::Stale.into());
         }
 
         checkpoint(SaveStep::Rename).map_err(rename_error)?;
         if original.is_some() {
-            fs::rename(&staged.path, self.target).map_err(rename_error)?;
+            fs::rename(staged.path.as_path(), self.target).map_err(rename_error)?;
         } else {
-            rename_exclusive(&staged.path, self.target).map_err(|error| {
+            rename_exclusive(staged.path.as_path(), self.target).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     Error::Stale
                 } else {
@@ -367,14 +367,17 @@ fn rebuild_with(
         return Err(IndexError::Unusable);
     }
     cache.check_external(&notebook)?;
-    let mut staged = Staged::create(&cache.parent.root)?;
+    let mut staged = Staged::create(
+        &cache.parent.root,
+        &super::Child::Path(cache.parent.root.clone()),
+    )?;
     checkpoint(SaveStep::Write)?;
     staged.file.write_all(&image)?;
     checkpoint(SaveStep::TempSync)?;
     staged.file.sync_all()?;
     let staged_before = staged.file.metadata()?;
     // The codec has already reopened and checked this exact image read-only.
-    if read_image(&staged.path, &staged_before)?.1 != image {
+    if read_image(staged.path.as_path(), &staged_before)?.1 != image {
         return Err(Error::Stale.into());
     }
     drop(image);

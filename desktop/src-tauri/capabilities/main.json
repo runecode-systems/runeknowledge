@@ -1,7 +1,14 @@
 {
   "identifier": "main",
-  "description": "Local Notebook selection and reading in the main window",
+  "description": "Local Notebook selection, reading and source saves in the main window",
   "local": true,
   "windows": ["main"],
-  "permissions": ["allow-choose-notebook", "allow-read-note"]
+  "permissions": [
+    "allow-choose-notebook",
+    "allow-read-note",
+    "allow-save-note",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-destroy"
+  ]
 }

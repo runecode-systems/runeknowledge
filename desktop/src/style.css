@@ -226,3 +226,20 @@ pre code { font: inherit; }
   :focus-visible { outline-color: Highlight; }
   .note-list button[aria-current="true"] { border-inline-start-color: Highlight; }
 }
+
+.source-editor {
+  display: grid;
+  gap: .65rem;
+}
+
+.source-editor textarea {
+  width: 100%;
+  min-height: 18rem;
+  padding: .75rem;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: 1rem/1.5 ui-monospace, monospace;
+}
