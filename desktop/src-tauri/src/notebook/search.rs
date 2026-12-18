@@ -174,7 +174,7 @@ mod tests {
     use crate::local_fs::LocalFs;
     use crate::notebook::tests::{Pick, Scratch, select};
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn scoped_results_and_verified_source_preserve_save_authorization() {
@@ -189,7 +189,7 @@ mod tests {
             .read_ordered(session, "B.md".into(), 1, None)
             .unwrap();
         fs::write(root.join("New.md"), "Friday").unwrap();
-        let results = browser.search(session, 1, "Friday").unwrap();
+        let results = browser.search(session, 1, "friday").unwrap();
         assert_eq!(
             results
                 .hits
@@ -255,13 +255,13 @@ mod tests {
         let scratch = Scratch::new();
         let root = &scratch.0;
         let original = "leading text\nFriday\nFriday";
-        for mutation in 0..6 {
+        for mutation in 0..7 {
             let path = root.join("A.md");
             fs::write(&path, original).unwrap();
             let browser = Browser::new(LocalFs);
             let selected = select(&browser, root);
             let session = &selected.session;
-            browser.search(session, 1, "Friday").unwrap();
+            browser.search(session, 1, "friday").unwrap();
 
             match mutation {
                 0 => fs::write(&path, "leading text\nfriday\nFriday").unwrap(),
@@ -271,6 +271,11 @@ mod tests {
                 4 => {
                     fs::rename(&path, root.join("outside")).unwrap();
                     symlink("outside", &path).unwrap();
+                }
+                5 => {
+                    let mut permissions = fs::metadata(&path).unwrap().permissions();
+                    permissions.set_mode(permissions.mode() ^ 0o100);
+                    fs::set_permissions(&path, permissions).unwrap();
                 }
                 _ => {
                     fs::rename(&path, root.join("outside")).unwrap();

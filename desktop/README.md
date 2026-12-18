@@ -13,9 +13,16 @@ preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 view opens links or loads embedded files.
 
 In 0.0.3, **Search this Notebook** scans the listed Markdown paths for a
-case-sensitive literal phrase. Results show relative paths, line numbers and
-excerpts. **Show source** verifies the file identity and full contents before
-jumping. **Back to results** restores the previous query and results. Use
+case-insensitive literal phrase. Desktop search and highlighting compare
+individual Unicode scalars using locale-independent lowercase mappings and
+preserve the original spelling. Punctuation and spaces are significant.
+Matching uses no normalization, locale-specific rules or full case folding
+(`ß` and `ss` are distinct). Ordinary CLI search remains case-sensitive, and
+indexed CLI search still uses SQLite `unicode61`.
+
+Results show relative paths, line numbers and excerpts. **Show source** verifies
+the file identity, metadata and full contents before jumping.
+**Back to results** restores the previous query and results. Use
 **Search again** after a source change and reopen to include newly added paths.
 The desktop scan bounds individual reads to 8 MiB, total input to 128 MiB
 and navigation snapshots to 16 MiB. Skipped content is reported as incomplete.

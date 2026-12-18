@@ -218,21 +218,28 @@ target/debug/rkn search "$trial/Notebook" 'Lantern 300'
 cp -R "$trial/Notebook" "$trial/Search baseline"
 ```
 
-1. Tab to **Search this Notebook** and press Enter with `Friday` entered.
-   Compare the two paths, one-based lines and excerpts with the CLI. Change
-   the textbox to `friday` without submitting, then follow **Show source**.
+1. Tab to **Search this Notebook** and press Enter with `friday` entered.
+   Compare the two paths, one-based lines and excerpts with the CLI's
+   `Friday` results. Desktop search and emphasis use locale-independent
+   lowercase comparison per Unicode scalar. They use no normalization,
+   locale-specific rules or full case folding (`ß` and `ss` are distinct).
+   Ordinary CLI search remains case-sensitive, and indexed CLI search
+   still uses SQLite `unicode61`. Change the textbox to `unsent` without
+   submitting, then follow **Show source**.
    Source must focus and center the exact line and mark the first 256
    literal occurrences of `Friday` on it. Toggle **Read** and **Source**
    to verify the same phrase stays marked in visible preview text and on
    the verified source line. **Back to results** restores the submitted query,
    the rows, scroll position and focus on the activated result. Repeat with
    the other result and with `Lantern 300` near the end of the long note.
-   Try `friday` and an empty query
-   and check the respective no-match and phrase-validation messages.
-2. Search `Friday` again. Append a line to one matching file from the terminal,
+   Try an absent phrase and an empty query and check the respective
+   no-match and phrase-validation messages.
+2. Search `friday` again. Append a line to one matching file from the terminal,
    outside the excerpt. Its old **Show source** must report changed source
    and leave the results visible. Use **Search again**, then open the updated
-   result. Restore the intentionally edited file from the baseline.
+   result. Restore the intentionally edited file from the baseline. With a
+   fresh search before each change, repeat with a case-only edit of the match,
+   a file permission change, and an identical-byte replacement.
 3. Start a search and open another Notebook while it runs. No old rows or
    source may appear in the replacement. Repeat with picker cancellation and
    verify the original session survives. Search the partial fixture with an
@@ -253,7 +260,9 @@ cp -R "$trial/Notebook" "$trial/Search baseline"
    ```
 
    Search for ` <b>種🧭.[X]</b> ` including the surrounding spaces. Verify both
-   literal occurrences are marked and the lowercase variant stays unmarked.
+   space-delimited occurrences are marked with their original case. The final
+   lowercase variant lacks the required trailing space. Search again for
+   `<b>種🧭.[x]</b>` without surrounding spaces and verify all three are marked.
    The tag-like text should display literally. Inspect Source text content
    against the fixture for the BOM, CRLF, standalone CR and missing final
    newline. Open that note from the sidebar and verify Source and Read have

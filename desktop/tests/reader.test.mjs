@@ -4,7 +4,16 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { createRenderer, markRaw, nextTick } from "vue";
 import { compileScript, parse } from "vue/compiler-sfc";
-import { pathGroups, previewMarkdown } from "../src/reader.ts";
+import { pathGroups, previewMarkdown, splitLiteral } from "../src/reader.ts";
+
+test("literal emphasis compares lowercase scalars and keeps non-overlapping original slices", () => {
+  assert.deepEqual(splitLiteral("🧭 É.K  é.k ÉxK", " é.k "), ["🧭", " É.K ", "", " é.k ", "ÉxK"]);
+  assert.deepEqual(splitLiteral("🧭k Aaa", "K"), ["🧭", "k", " Aaa"]);
+  assert.deepEqual(splitLiteral("Aaa", "aa"), ["", "Aa", "a"]);
+  assert.deepEqual(splitLiteral("ß", "ss"), ["ß"]);
+  assert.deepEqual(splitLiteral("İ", "i\u0307"), ["İ"]);
+  assert.deepEqual(splitLiteral("E\u0301", "é"), ["E\u0301"]);
+});
 
 test("paths retain engine order, exact identities and consecutive parent runs", () => {
   const paths = ["A/0.md", "A/B/Same.md", "A/Same.md", "A /Same.md", "Same.md",
@@ -749,10 +758,10 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assertKeyboardFocus(true);
 
   // Form submission is the native Enter-key path.
-  const searching = ui.submitSearch(" Friday ");
+  const searching = ui.submitSearch(" friday ");
   const search = ui.calls.shift();
   assert.equal(search.command, "search_notebook");
-  assert.deepEqual(search.args, { session: "scope", order: search.args.order, phrase: " Friday " });
+  assert.deepEqual(search.args, { session: "scope", order: search.args.order, phrase: " friday " });
   search.resolve(searchReply(search, [row]));
   await searching;
   assert.ok(ui.nodes().some(node => node.text === row.excerpt));
@@ -786,7 +795,7 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   reader.scrollTop = 1700;
   ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
   await ui.button("Back to results").props.onClick();
-  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, " Friday ");
+  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, " friday ");
   assert.equal(ui.focused, ui.button(sourceLabel(row)));
   assert.equal(ui.focused.props["aria-current"], "true");
   assertKeyboardFocus(true);
@@ -998,17 +1007,19 @@ test("verified literal marks survive view toggles and preserve preview blocks an
   const picking = ui.button("Open Notebook").props.onClick();
   ui.calls.shift().resolve(selection("1", [row.path]));
   await picking;
-  const phrase = "種🧭.[X]";
+  const phrase = "種🧭.[x]";
+  const original = "種🧭.[X]";
   const marks = () => ui.nodes().filter(node => node.tag === "mark");
   const toggle = label => ui.button(label).props.onClick({ currentTarget: ui.button(label) });
   const cases = [
     [
-      `# ${phrase}\n\nA <img src=x> ${phrase} and 種🧭.[x]\n\n- ${phrase}\n\n4. ${phrase}\n\n> ${phrase}\n\n~~~\n${phrase}\n~~~`,
-      ["div", "p", "li", "li", "blockquote", "code"],
+      `# ${original}\n\nA <img src=x> ${original} and ${phrase}\n\n- ${original}\n\n4. ${original}\n\n> ${original}\n\n~~~\n${original}\n~~~`,
+      ["div", "p", "p", "li", "li", "blockquote", "code"],
+      [original, original, phrase, original, original, original, original],
     ],
-    [`<script>${phrase}</script>\n# ${phrase}`, ["pre", "pre"]],
+    [`<script>${original}</script>\n# ${phrase}`, ["pre", "pre"], [original, phrase]],
   ];
-  for (const [content, parents] of cases) {
+  for (const [content, parents, expectedMarks] of cases) {
     const searching = ui.submitSearch(phrase);
     const lookup = ui.calls.shift();
     await nextTick();
@@ -1020,15 +1031,23 @@ test("verified literal marks survive view toggles and preserve preview blocks an
     assert.equal(marks().length, 0);
     source.resolve(sourceReply(source, row, content));
     await opening;
-    assert.equal(marks().length, 1);
+    assert.deepEqual(marks().map(renderedText), [original]);
     assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), content);
     await toggle("Read");
     assert.deepEqual(marks().map(mark => mark.parent.tag), parents);
-    assert.ok(marks().every(mark => renderedText(mark) === phrase));
+    assert.deepEqual(marks().map(renderedText), expectedMarks);
     assert.ok(ui.nodes().every(node => node.tag !== "script" && node.tag !== "img"));
     if (parents[0] === "pre") assert.equal(renderedText(marks()[0].parent), content);
     await toggle("Source");
-    assert.equal(marks().length, 1);
+    assert.deepEqual(marks().map(renderedText), [original]);
     assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), content);
+
+    const selecting = ui.button(row.path).props.onClick();
+    const read = ui.calls.shift();
+    read.resolve({ session: "1", path: row.path, content });
+    await selecting;
+    assert.equal(marks().length, 0);
+    await toggle("Read");
+    assert.equal(marks().length, 0);
   }
 });
