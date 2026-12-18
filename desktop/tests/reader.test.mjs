@@ -30,6 +30,18 @@ test("preview recognizes supported block boundaries and preserves fenced content
   ] });
 });
 
+test("headings preserve Unicode line and paragraph separators as content", () => {
+  const lineTitle = "Line\u2028separator";
+  const paragraphTitle = "Paragraph\u2029separator";
+  const source = `Intro\r\n# ${lineTitle}\r##\t${paragraphTitle}\nAfter`;
+  assert.deepEqual(previewMarkdown(source), { kind: "blocks", blocks: [
+    { kind: "paragraph", text: "Intro" },
+    { kind: "heading", level: 1, text: lineTitle },
+    { kind: "heading", level: 2, text: paragraphTitle },
+    { kind: "paragraph", text: "After" },
+  ] });
+});
+
 test("heading suffix handling preserves attached hashes and bounds whitespace scanning", () => {
   const longTitle = "Prefix" + " \t".repeat(120_000) + "tail";
   const started = performance.now();

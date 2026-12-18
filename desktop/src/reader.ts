@@ -32,7 +32,8 @@ const maxLines = 4_000;
 const maxBlocks = 2_000;
 const blank = /^[ \t]*$/;
 const fence = /^( {0,3})(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
-const heading = /^(#{1,6})[ \t]+(.*)$/;
+// previewMarkdown splits CR and LF, so Unicode separators belong to the heading text.
+const heading = /^(#{1,6})[ \t]+(.*)$/s;
 const quote = /^>[ \t]?/;
 const unordered = /^[-+*][ \t]+/;
 const ordered = /^(\d{1,9})\.[ \t]+/;
