@@ -106,6 +106,38 @@ target/debug/rkn read "$trial/Notebook" 'Projects/Atlas/種.md'
    Compare fixture contents before and after the reader operations, accounting
    for deliberate fixture additions, deletion and rename.
 
+## Keyboard focus and Notebook sidebar
+
+Repeat these checks on macOS WKWebView and Fedora WebKitGTK in light and
+dark modes and with forced colors where the WebView supports them.
+
+1. Click the welcome and toolbar Open Notebook buttons, note and view
+   buttons, the search input and the source editor. Verify that neither the
+   native nor the custom focus outline appears. Place the caret, select text
+   and type in both fields. Verify both outlines stay hidden while typing.
+   Move the pointer away after each click and verify hover clears while
+   selected and pressed states remain recognizable. Use Tab and Shift+Tab
+   to traverse the same controls and verify the custom outline follows focus
+   and disappears on the next pointer press.
+   Use Tab to reach a search result, then use Enter to open it. Verify the
+   source line shows the keyboard outline and the match stays highlighted.
+   Use Tab or Shift+Tab to reach **Back to results**, and verify Enter
+   restores the outline to the result.
+2. At 1040 × 680 on a fresh window, verify the sidebar starts at 27% of the
+   Notebook width. Drag from either side of its boundary and move beyond
+   both limits. Verify the sidebar stops at 11rem and leaves at least 20rem
+   for reading. Release away from the boundary and move the pointer again
+   to confirm the width stops changing. Where the device can cancel a
+   pointer gesture, interrupt a drag and verify the width stops changing.
+3. Tab from the note list to the divider. Use Left and Right to resize,
+   Home to reach the minimum, and End to reach the maximum. In the
+   accessibility inspector, check for a vertical separator named
+   **Notebook sidebar width** that controls the Notes navigation and reports
+   its current and limiting widths. Narrow the window while the sidebar
+   is at maximum and verify the width clamps. At or below 36rem, verify the
+   stacked layout, absent drag target and skipped tab stop. Widen the window
+   and confirm the divider returns. Open a fresh window to check the default.
+
 ## Explicit source save
 
 Repeat on macOS and Fedora after building and launching the desktop binary
@@ -171,3 +203,67 @@ printf '%s\n' "$notebook"
    place. Use an IME and check that Save is disabled during composition.
    Confirm that **Discard changes** exits the draft. Verify that a clean
    window can close and that macOS **Quit** exits with a clean window.
+
+## Literal search and Show source
+
+Run on Fedora and macOS with the embedded desktop build and CLI from the same
+revision. Start with a fresh disposable copy of `examples` as above. Add the
+long-note fixture from step 3 before opening it. Record the revision, OS and
+WebView, and keep an untouched copy for a recursive diff.
+
+```sh
+target/debug/rkn --version  # rkn 0.0.3
+target/debug/rkn search "$trial/Notebook" Friday
+target/debug/rkn search "$trial/Notebook" 'Lantern 300'
+cp -R "$trial/Notebook" "$trial/Search baseline"
+```
+
+1. Tab to **Search this Notebook** and press Enter with `friday` entered.
+   Compare the two paths, one-based lines and excerpts with the CLI's
+   `Friday` results. Desktop search and emphasis use locale-independent
+   lowercase comparison per Unicode scalar. They use no normalization,
+   locale-specific rules or full case folding (`ß` and `ss` are distinct).
+   Ordinary CLI search remains case-sensitive, and indexed CLI search
+   still uses SQLite `unicode61`. Change the textbox to `unsent` without
+   submitting, then follow **Show source**.
+   Source must focus and center the exact line and mark the first 256
+   literal occurrences of `Friday` on it. Toggle **Read** and **Source**
+   to verify the same phrase stays marked in visible preview text and on
+   the verified source line. **Back to results** restores the submitted query,
+   the rows, scroll position and focus on the activated result. Repeat with
+   the other result and with `Lantern 300` near the end of the long note.
+   Try an absent phrase and an empty query and check the respective
+   no-match and phrase-validation messages.
+2. Search `friday` again. Append a line to one matching file from the terminal,
+   outside the excerpt. Its old **Show source** must report changed source
+   and leave the results visible. Use **Search again**, then open the updated
+   result. Restore the intentionally edited file from the baseline. With a
+   fresh search before each change, repeat with a case-only edit of the match,
+   a file permission change, and an identical-byte replacement.
+3. Start a search and open another Notebook while it runs. No old rows or
+   source may appear in the replacement. Repeat with picker cancellation and
+   verify the original session survives. Search the partial fixture with an
+   invalid UTF-8 note and verify **Search incomplete** even with zero results.
+   Add a matching Markdown path after opening a clean Notebook and verify that
+   it stays out of results until reopened.
+4. From a root-level result, start editing and check that Search and Back are
+   disabled. Repeat during IME composition and during the external-change
+   save and reread steps above. Verify that the draft and existing close
+   guards still work. Use a separate copy for deliberate saves.
+5. Run `diff -r "$trial/Search baseline" "$trial/Notebook"` after undoing
+   deliberate fixture changes. Search and navigation should leave no diff.
+6. On the disposable copy, add an exact-text fixture and reopen the Notebook.
+
+   ```sh
+   printf '\357\273\277Intro\r\nStandalone\r <b>種🧭.[X]</b>  <b>種🧭.[X]</b> <b>種🧭.[x]</b>' \
+     > "$trial/Notebook/Search literal.md"
+   ```
+
+   Search for ` <b>種🧭.[X]</b> ` including the surrounding spaces. Verify both
+   space-delimited occurrences are marked with their original case. The final
+   lowercase variant lacks the required trailing space. Search again for
+   `<b>種🧭.[x]</b>` without surrounding spaces and verify all three are marked.
+   The tag-like text should display literally. Inspect Source text content
+   against the fixture for the BOM, CRLF, standalone CR and missing final
+   newline. Open that note from the sidebar and verify Source and Read have
+   no remaining highlights.

@@ -36,3 +36,20 @@ export function saveNote(request: SaveRequest): Promise<Omit<SaveRequest, "sourc
 }> {
   return invoke("save_note", { ...request });
 }
+
+export interface SearchResults {
+  session: string;
+  generation: number;
+  hits: { path: string; line: number; excerpt: string }[];
+  incomplete: boolean;
+  truncated: boolean;
+}
+
+export function searchNotebook(session: string, order: number, phrase: string): Promise<SearchResults> {
+  return invoke("search_notebook", { session, order, phrase });
+}
+
+export function showSource(session: string, generation: number, ordinal: number, order: number):
+  Promise<Note & { generation: number; ordinal: number; line: number }> {
+  return invoke("show_source", { session, generation, ordinal, order });
+}

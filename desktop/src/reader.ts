@@ -3,6 +3,43 @@ interface PathGroup {
   notes: { path: string; name: string }[];
 }
 
+const maxDecoratedMatches = 256;
+
+// Odd-indexed parts are literal matches. Keep the remaining text in one part
+// so a repeated phrase cannot create an unbounded number of nodes.
+export function splitLiteral(text: string, phrase?: string): string[] {
+  if (!phrase) return [text];
+  const lowercase = Array.from(phrase, scalar => scalar.toLowerCase());
+  const parts: string[] = [];
+  let start = 0;
+  let previousEnd = 0;
+  for (const scalar of text) {
+    if (start >= previousEnd) {
+      const end = lowercaseMatchEnd(text, start, lowercase);
+      if (end !== undefined) {
+        parts.push(text.slice(previousEnd, start), text.slice(start, end));
+        previousEnd = end;
+        if (parts.length === maxDecoratedMatches * 2) break;
+      }
+    }
+    start += scalar.length;
+  }
+  parts.push(text.slice(previousEnd));
+  return parts;
+}
+
+function lowercaseMatchEnd(text: string, start: number, lowercase: readonly string[]): number | undefined {
+  let end = start;
+  for (const expected of lowercase) {
+    const point = text.codePointAt(end);
+    if (point === undefined) return;
+    const scalar = String.fromCodePoint(point);
+    if (scalar.toLowerCase() !== expected) return;
+    end += scalar.length;
+  }
+  return end;
+}
+
 export function pathGroups(paths: readonly string[]): PathGroup[] {
   const groups: PathGroup[] = [];
   for (const path of paths) {

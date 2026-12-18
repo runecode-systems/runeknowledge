@@ -37,6 +37,30 @@ impl EditableSource {
         })
     }
 
+    pub(super) fn from_verified(
+        notebook: Notebook,
+        path: &str,
+        original: File,
+        generation: Metadata,
+        source: &str,
+    ) -> Option<Self> {
+        let name = CString::new(
+            direct_markdown_name(OsStr::new(path))
+                .ok()?
+                .as_os_str()
+                .as_bytes(),
+        )
+        .ok()?;
+        check_line_endings(source).ok()?;
+        Some(Self {
+            notebook,
+            name,
+            _original: original,
+            generation,
+            source: source.to_owned(),
+        })
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }

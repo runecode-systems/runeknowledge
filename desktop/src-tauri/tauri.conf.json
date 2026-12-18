@@ -1,6 +1,6 @@
 {
   "productName": "RuneKnowledge",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "identifier": "org.runecode.runeknowledge",
   "build": {
     "beforeBuildCommand": "npm run build",

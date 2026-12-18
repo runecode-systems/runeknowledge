@@ -1,4 +1,7 @@
+mod search;
+
 use runeknowledge::EditableSource;
+pub(crate) use search::{SearchReply, SourceReply};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -12,6 +15,9 @@ pub(crate) enum Error {
     InactiveSession,
     UnlistedPath,
     CannotRead,
+    InvalidSearch,
+    SearchExpired,
+    SourceChanged,
     Internal,
 }
 
@@ -83,6 +89,7 @@ struct Notebook<I> {
 pub(crate) struct NoteRequest<I> {
     notebook: Arc<Notebook<I>>,
     ticket: u64,
+    search_order: Option<u64>,
     path: String,
 }
 
@@ -90,6 +97,7 @@ struct State<I> {
     generation: u64,
     revision: u64,
     read_order: u64,
+    search: search::SearchState,
     snapshot: Option<Snapshot>,
     active: Option<Arc<Notebook<I>>>,
 }
@@ -97,6 +105,7 @@ struct State<I> {
 pub(crate) struct Browser<F: NotebookFs> {
     fs: F,
     selection_or_save: Mutex<()>,
+    search_worker: Mutex<()>,
     state: Mutex<State<F::Identity>>,
 }
 
@@ -105,10 +114,12 @@ impl<F: NotebookFs> Browser<F> {
         Self {
             fs,
             selection_or_save: Mutex::new(()),
+            search_worker: Mutex::new(()),
             state: Mutex::new(State {
                 generation: 0,
                 revision: 0,
                 read_order: 0,
+                search: search::SearchState::default(),
                 snapshot: None,
                 active: None,
             }),
@@ -126,6 +137,7 @@ impl<F: NotebookFs> Browser<F> {
             let mut state = self.state()?;
             state.active = None;
             state.snapshot = None;
+            state.search = search::SearchState::default();
             state.revision = 0;
             state.read_order = 0;
             state.generation = state.generation.checked_add(1).ok_or(Error::Internal)?;
@@ -192,7 +204,36 @@ impl<F: NotebookFs> Browser<F> {
         path: String,
         order: u64,
     ) -> Result<NoteRequest<F::Identity>, Error> {
-        let mut state = self.state()?;
+        Self::begin_read_locked(&mut *self.state()?, session, path, order, None)
+    }
+
+    fn finish_read(
+        &self,
+        request: NoteRequest<F::Identity>,
+        recover: Option<&str>,
+    ) -> Result<NoteRead, Error> {
+        self.finish_read_with(request, recover, |notebook, path| {
+            let editable = if notebook.complete && !path.contains('/') {
+                self.fs.editable(&notebook.root, &notebook.identity, path)
+            } else {
+                None
+            };
+            let content = match &editable {
+                Some(source) => source.source().to_owned(),
+                None => String::from_utf8(self.fs.read(&notebook.root, OsStr::new(path))?)
+                    .map_err(|_| Error::CannotRead)?,
+            };
+            Ok((content, editable))
+        })
+    }
+
+    fn begin_read_locked(
+        state: &mut State<F::Identity>,
+        session: &str,
+        path: String,
+        order: u64,
+        search_order: Option<u64>,
+    ) -> Result<NoteRequest<F::Identity>, Error> {
         let notebook = state
             .active
             .as_ref()
@@ -214,18 +255,24 @@ impl<F: NotebookFs> Browser<F> {
         Ok(NoteRequest {
             notebook,
             ticket: state.revision,
+            search_order,
             path,
         })
     }
 
-    fn finish_read(
+    fn finish_read_with(
         &self,
         request: NoteRequest<F::Identity>,
         recover: Option<&str>,
+        capture: impl FnOnce(
+            &Notebook<F::Identity>,
+            &str,
+        ) -> Result<(String, Option<EditableSource>), Error>,
     ) -> Result<NoteRead, Error> {
         let NoteRequest {
             notebook,
             ticket,
+            search_order,
             path,
         } = request;
         let path = path.as_str();
@@ -234,18 +281,7 @@ impl<F: NotebookFs> Browser<F> {
         if !Self::is_active(&*self.state()?, session) {
             return Err(Error::InactiveSession);
         }
-        let editable = if notebook.complete && !path.contains('/') {
-            self.fs.editable(&notebook.root, &notebook.identity, path)
-        } else {
-            None
-        };
-        let content = match &editable {
-            Some(source) => Ok(source.source().to_owned()),
-            None => self
-                .fs
-                .read(&notebook.root, OsStr::new(path))
-                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| Error::CannotRead)),
-        };
+        let capture = capture(&notebook, path);
         self.check_identity(&notebook)?;
 
         let mut state = self.state()?;
@@ -256,7 +292,10 @@ impl<F: NotebookFs> Browser<F> {
             // A newer read or save has superseded this worker.
             return Err(Error::CannotRead);
         }
-        let content = content?;
+        if search_order.is_some_and(|order| order != state.search.order) {
+            return Err(Error::SearchExpired);
+        }
+        let (content, editable) = capture?;
         let mut same_base = false;
         let revision = editable.map(|source| {
             same_base = state.snapshot.as_ref().is_some_and(|previous| {
@@ -318,6 +357,7 @@ impl<F: NotebookFs> Browser<F> {
         if !self.fs.matches(&active.root, &active.identity) {
             state.active = None;
             state.snapshot = None;
+            state.search = search::SearchState::default();
             return Ok(SaveOutcome::Invalidated);
         }
         if !state.snapshot.as_ref().is_some_and(|snapshot| {
@@ -347,6 +387,7 @@ impl<F: NotebookFs> Browser<F> {
         if outcome == SaveOutcome::Stale && !self.fs.matches(&active.root, &active.identity) {
             state.active = None;
             state.snapshot = None;
+            state.search = search::SearchState::default();
             return Ok(SaveOutcome::Invalidated);
         }
         Ok(outcome)
@@ -380,6 +421,7 @@ impl<F: NotebookFs> Browser<F> {
         if Self::is_active(&state, &notebook.session) {
             state.active = None;
             state.snapshot = None;
+            state.search = search::SearchState::default();
             state.revision = 0;
             state.read_order = 0;
         }
