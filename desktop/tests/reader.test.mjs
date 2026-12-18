@@ -4,7 +4,16 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { createRenderer, markRaw, nextTick } from "vue";
 import { compileScript, parse } from "vue/compiler-sfc";
-import { notebookFolders, pathGroups, previewMarkdown } from "../src/reader.ts";
+import { notebookFolders, pathGroups, previewMarkdown, splitLiteral } from "../src/reader.ts";
+
+test("literal emphasis compares lowercase scalars and keeps non-overlapping original slices", () => {
+  assert.deepEqual(splitLiteral("🧭 É.K  é.k ÉxK", " é.k "), ["🧭", " É.K ", "", " é.k ", "ÉxK"]);
+  assert.deepEqual(splitLiteral("🧭k Aaa", "K"), ["🧭", "k", " Aaa"]);
+  assert.deepEqual(splitLiteral("Aaa", "aa"), ["", "Aa", "a"]);
+  assert.deepEqual(splitLiteral("ß", "ss"), ["ß"]);
+  assert.deepEqual(splitLiteral("İ", "i\u0307"), ["İ"]);
+  assert.deepEqual(splitLiteral("E\u0301", "é"), ["E\u0301"]);
+});
 
 test("paths retain engine order, exact identities and consecutive parent runs", () => {
   const paths = ["A/0.md", "A/B/Same.md", "A/Same.md", "A /Same.md", "Same.md",
@@ -158,9 +167,14 @@ const { default: App } = await import(componentUrl("App", {
   "./NoteReader.vue": noteReaderUrl,
 }));
 
+const renderedText = node => node.text + node.children.map(renderedText).join("");
+
 function mount() {
   const root = { children: [] };
   const calls = [];
+  const listeners = new Map();
+  const document = { documentElement: {} };
+  let viewport = 1040;
   let focused;
   function* descendants(node) {
     for (const child of node.children) {
@@ -169,11 +183,23 @@ function mount() {
     }
   }
   function node(tag, text = "") {
+    let captured;
     return markRaw({
       tag, text, children: [], props: {},
+      ownerDocument: document,
+      get clientWidth() { return viewport; },
+      setPointerCapture(id) { captured = id; },
+      hasPointerCapture(id) { return captured === id; },
+      releasePointerCapture() { captured = undefined; },
       focus() { focused = this; },
       scrollIntoView(options) { this.revealOptions = options; },
-      querySelector(name) { return [...descendants(this)].find(child => child.tag === name); },
+      querySelector(selector) {
+        return [...descendants(this)].find(child => {
+          if (selector === "[data-source-line]") return "data-source-line" in child.props;
+          if (selector === '[aria-current="true"]') return child.props["aria-current"] === "true";
+          return child.tag === selector;
+        });
+      },
     });
   }
   function remove(child) {
@@ -197,7 +223,24 @@ function mount() {
     },
     remove,
   });
+  function dispatch(type, event = {}) {
+    listeners.get(type)?.callback(event);
+    return nextTick();
+  }
   globalThis.window = {
+    addEventListener(type, callback, capture) { listeners.set(type, { callback, capture }); },
+    removeEventListener(type, callback, capture) {
+      assert.deepEqual(listeners.get(type), { callback, capture });
+      listeners.delete(type);
+    },
+    matchMedia(query) {
+      assert.equal(query, "(max-width: 36rem)");
+      return { matches: viewport <= 576 };
+    },
+    getComputedStyle(element) {
+      assert.equal(element, document.documentElement);
+      return { fontSize: "16px" };
+    },
     __TAURI_INTERNALS__: {
       invoke(command, args) {
         return new Promise((resolve, reject) => calls.push({ command, args, resolve, reject }));
@@ -208,7 +251,14 @@ function mount() {
   app.mount(root);
   const nodes = () => [...descendants(root)];
   return {
-    calls, nodes,
+    calls, nodes, dispatch, listeners,
+    resize(width) { viewport = width; return dispatch("resize"); },
+    submitSearch(phrase) {
+      if (phrase !== undefined) {
+        nodes().find(node => node.tag === "input").props.onInput({ target: { value: phrase } });
+      }
+      return nodes().find(node => node.tag === "form").props.onSubmit({ preventDefault() {} });
+    },
     protectClose() { return app._instance.exposed.protectClose(); },
     get focused() { return focused; },
     button(label) {
@@ -216,7 +266,11 @@ function mount() {
       assert.ok(button, `missing button: ${label}`);
       return button;
     },
-    unmount() { app.unmount(); delete globalThis.window; },
+    unmount() {
+      app.unmount();
+      delete globalThis.window;
+      assert.equal(listeners.size, 0);
+    },
   };
 }
 
@@ -255,9 +309,9 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   const reader = ui.nodes().find(n => n.tag === "section");
   assert.equal(ui.focused, note);
   assert.equal(note.props["aria-current"], "true");
-  assert.ok(ui.nodes().some(n => n.props.role === "heading" && n.text === "Hello"));
-  assert.ok(ui.nodes().some(n => n.tag === "code" && n.text === "\t<img src=x>\r\n"));
-  assert.ok(ui.nodes().some(n => n.tag === "p" && n.text.includes("![remote]")));
+  assert.ok(ui.nodes().some(n => n.props.role === "heading" && renderedText(n) === "Hello"));
+  assert.ok(ui.nodes().some(n => n.tag === "code" && renderedText(n) === "\t<img src=x>\r\n"));
+  assert.ok(ui.nodes().some(n => n.tag === "p" && renderedText(n).includes("![remote]")));
   assert.ok(ui.nodes().every(n => !["img", "a", "script"].includes(n.tag)
     && !["src", "href", "innerHTML"].some(prop => prop in n.props)));
 
@@ -266,7 +320,7 @@ test("opening, cancelled replacement, failed replacement and partial inspection"
   await source.props.onClick({ currentTarget: source });
   assert.equal(ui.focused, source);
   assert.equal(source.props["aria-pressed"], true);
-  assert.equal(ui.nodes().find(n => n.tag === "pre").text, payload);
+  assert.equal(renderedText(ui.nodes().find(n => n.tag === "pre")), payload);
   assert.equal(ui.calls.length, 0);
 
   reader.scrollTop = 75;
@@ -546,6 +600,8 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
     await control.props.onClick();
   }
   assert.equal(ui.focused, editing);
+  assert.equal(ui.button("Search").props.disabled, true);
+  await ui.submitSearch("blocked during composition");
   assert.equal(ui.calls.length, 0);
   assert.equal(ui.protectClose(), true);
 
@@ -554,6 +610,7 @@ test("explicit save preserves CRLF, guards navigation, composition and double su
   await ui.button("Save").props.onClick();
   await ui.button("Discard changes").props.onClick();
   await ui.button("Show containing folder").props.onClick();
+  await ui.submitSearch("blocked during Save");
   assert.equal(ui.calls.length, 1);
   const save = ui.calls.shift();
   assert.equal(save.command, "save_note");
@@ -620,6 +677,8 @@ test("missing acknowledgement times out and ignores a late reply during recovery
   await ui.button("Save").props.onClick();
   assert.equal(ui.calls.length, 0);
 
+  await ui.submitSearch("blocked during uncertain save");
+  assert.equal(ui.calls.length, 0);
   const busyRead = ui.button("Reread original note").props.onClick();
   ui.calls.shift().reject("picker_busy");
   await busyRead;
@@ -627,6 +686,7 @@ test("missing acknowledgement times out and ignores a late reply during recovery
 
   const reread = ui.button("Reread original note").props.onClick();
   const recovery = ui.calls.shift();
+  await ui.submitSearch("blocked during recovery");
   lost.resolve({ ...lost.args, outcome: "committed" });
   await nextTick();
   assert.equal(ui.calls.length, 0);
@@ -684,6 +744,7 @@ test("stale saves retain the draft and block overwrite after rereading", async t
   assert.equal(editing.props.value, "draft");
   assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
 
+  assert.equal(ui.protectClose(), true);
   await ui.button("Discard changes").props.onClick();
   await nextTick();
   assert.equal(nav.props["aria-describedby"], undefined);
@@ -789,4 +850,519 @@ test("durability warning survives a canonical reread of the submitted bytes", as
   assert.ok(ui.nodes().some(node => node.props.role === "status"
     && node.text.includes("Durability is unconfirmed") && node.text.includes("present on disk")));
   assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
+});
+
+const hit = (path, line, excerpt = "Friday <script>") => ({ path, line, excerpt });
+const searchReply = (call, hits, flags = {}) => ({
+  session: call.args.session, generation: call.args.order, hits,
+  incomplete: false, truncated: false, ...flags,
+});
+const sourceReply = (call, row, content, revision = null) => ({
+  ...call.args, path: row.path, line: row.line, content, revision, sameBase: false,
+});
+const sourceLabel = row => `Show source: ${row.path}, line ${row.line}`;
+
+for (const recoveryError of [null, "notebook_changed", "inactive_session"]) {
+  test(`Show source revokes cached results on ${recoveryError ?? "invalidated save"}`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const row = hit("A.md", 1, "revoked excerpt");
+    const picking = ui.button("Open Notebook").props.onClick();
+    ui.calls.shift().resolve(selection("1", [row.path, "B.md"]));
+    await picking;
+
+    const lateSearch = ui.submitSearch("older phrase");
+    const oldSearch = ui.calls.shift();
+    const searching = ui.submitSearch("current phrase");
+    const search = ui.calls.shift();
+    search.resolve(searchReply(search, [row]));
+    await searching;
+
+    const show = ui.button(sourceLabel(row));
+    const lateSource = show.props.onClick();
+    const oldSource = ui.calls.shift();
+    const opening = show.props.onClick();
+    const open = ui.calls.shift();
+    open.resolve(sourceReply(open, row, "cached original", "editable"));
+    await opening;
+    await ui.button("Show containing folder").props.onClick();
+    assert.equal(renderedText(ui.focused), "Notebook root");
+    await ui.button("Edit Source").props.onClick();
+    const editing = ui.nodes().find(node => node.tag === "textarea");
+    editing.props.onInput({ target: { value: "keep this draft" } });
+    const back = ui.button("Back to results");
+    assert.equal(back.props.disabled, true);
+    const reveal = ui.button("Show containing folder");
+    assert.equal(reveal.props.disabled, true);
+    await reveal.props.onClick();
+
+    const saving = ui.button("Save").props.onClick();
+    const save = ui.calls.shift();
+    save.resolve({ ...save.args, outcome: recoveryError ? "stale" : "invalidated" });
+    await saving;
+    if (recoveryError) {
+      const reread = ui.button("Reread original note");
+      const comparing = reread.props.onClick();
+      ui.calls.shift().resolve({ session: "1", path: row.path, content: "cached external" });
+      await comparing;
+      assert.ok(ui.nodes().some(node => node.text === "cached external"));
+      const failing = reread.props.onClick();
+      ui.calls.shift().reject(recoveryError);
+      await failing;
+    }
+
+    assert.ok(!ui.nodes().includes(back));
+    assert.equal(ui.nodes().find(node => node.tag === "input").props.value, "");
+    assert.equal(editing.props.value, "keep this draft");
+    assert.equal(editing.props.readonly, false);
+    assert.equal(ui.focused, editing);
+    assert.equal(ui.button("Open Notebook").props.disabled, true);
+    assert.equal(ui.button("B.md").props.disabled, true);
+    assert.ok(!ui.nodes().includes(reveal));
+    const allNotes = ui.button("All notes");
+    assert.equal(allNotes.props.disabled, true);
+    await allNotes.props.onClick();
+    assert.equal(ui.focused, editing);
+    assert.equal(ui.button("Save").props.disabled, true);
+    assert.equal(ui.protectClose(), true);
+    await nextTick();
+    assert.ok(ui.nodes().some(node => node.text.includes("copy your draft")));
+    assert.ok(ui.nodes().every(node => node.tag !== "pre"));
+
+    oldSearch.resolve(searchReply(oldSearch, [row]));
+    oldSource.resolve(sourceReply(oldSource, row, "late original"));
+    await Promise.all([lateSearch, lateSource]);
+    await back.props.onClick();
+    assert.ok(ui.nodes().includes(editing));
+    assert.ok(ui.nodes().every(node => node.text !== row.excerpt && node.tag !== "pre"));
+
+    ui.button("Discard changes").props.onClick();
+    await nextTick();
+    assert.equal(ui.protectClose(), false);
+    assert.equal(ui.focused, ui.button("Open Notebook"));
+    assert.ok(ui.nodes().some(node => node.text === "Notebook unavailable"));
+    await back.props.onClick();
+    assert.ok(ui.nodes().every(node => !["pre", "nav", "textarea", "input"].includes(node.tag)
+      && node.text !== row.excerpt && node.text !== "Back to results"));
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("search form, exact source focus and scroll, and Back preserve results and bytes", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("Nested/種.md", 203);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("scope", [row.path]));
+  await picking;
+  assert.ok(ui.nodes().some(node => node.tag === "label" && node.text === "Search this Notebook"));
+  const assertKeyboardFocus = expected => {
+    for (const tag of ["header", "main"]) {
+      const region = ui.nodes().find(node => node.tag === tag);
+      assert.equal(!!region.props.class?.includes("keyboard-focus"), expected, tag);
+    }
+  };
+  assert.equal(ui.listeners.get("pointerdown").capture, true);
+  assert.equal(ui.listeners.get("keydown").capture, true);
+  const input = ui.nodes().find(node => node.tag === "input");
+  await ui.dispatch("pointerdown", { target: input });
+  input.focus();
+  assert.equal(ui.focused, input);
+  assertKeyboardFocus(false);
+
+  await ui.dispatch("keydown", { key: "Tab" });
+  assertKeyboardFocus(true);
+  await ui.dispatch("pointerdown", { target: input });
+  assert.equal(ui.focused, input);
+  assertKeyboardFocus(false);
+  await ui.dispatch("keydown", { key: "F", target: input });
+  input.props.onInput({ target: { value: "F" } });
+  await nextTick();
+  assert.equal(ui.focused, input);
+  assertKeyboardFocus(false);
+  await ui.dispatch("keydown", { key: "Tab", shiftKey: true });
+  assertKeyboardFocus(true);
+
+  // Form submission is the native Enter-key path.
+  const searching = ui.submitSearch(" friday ");
+  const search = ui.calls.shift();
+  assert.equal(search.command, "search_notebook");
+  assert.deepEqual(search.args, { session: "scope", order: search.args.order, phrase: " friday " });
+  search.resolve(searchReply(search, [row]));
+  await searching;
+  assert.ok(ui.nodes().some(node => node.text === row.excerpt));
+  assert.ok(ui.nodes().every(node => node.tag !== "script"));
+  const reader = ui.nodes().find(node => node.tag === "section");
+  reader.scrollTop = 83;
+  ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
+  const show = ui.button(sourceLabel(row));
+  show.focus();
+  await ui.dispatch("keydown", { key: "Enter" });
+  const opening = show.props.onClick();
+  const open = ui.calls.shift();
+  assert.equal(open.command, "show_source");
+  assert.deepEqual(open.args, { session: "scope", generation: search.args.order, ordinal: 0, order: 1 });
+  const before = "\uFEFFheading\r\n" + "Earlier\n".repeat(201);
+  const line = "Standalone\r Friday  Friday friday, unsent";
+  const content = before + line;
+  open.resolve(sourceReply(open, row, content));
+  await opening;
+  assert.equal(ui.button("Source").props["aria-pressed"], true);
+  const target = ui.focused;
+  assert.equal(renderedText(target), line);
+  assert.equal(target.props.tabindex, "-1");
+  assert.equal(target.props["aria-label"], `Line 203: ${line}`);
+  assert.deepEqual(target.revealOptions, { block: "center" });
+  assertKeyboardFocus(true);
+  assert.deepEqual(ui.nodes().filter(node => node.tag === "mark").map(renderedText), [" Friday ", " Friday "]);
+  const pre = ui.nodes().find(node => node.tag === "pre");
+  assert.equal(renderedText(pre), content);
+
+  reader.scrollTop = 1700;
+  ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
+  await ui.button("Back to results").props.onClick();
+  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, " friday ");
+  assert.equal(ui.focused, ui.button(sourceLabel(row)));
+  assert.equal(ui.focused.props["aria-current"], "true");
+  assertKeyboardFocus(true);
+  assert.ok(ui.nodes().every(node => node.tag !== "mark"));
+  assert.equal(reader.scrollTop, 83);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("cross-folder search, verified source and Back preserve sidebar navigation", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const path = "Projects/Atlas/種.md";
+  const content = readFileSync(new URL("../../examples/" + path, import.meta.url), "utf8");
+  const rows = [
+    hit("Projects/Atlas/Meeting notes.md", 7, "Mira will label both trays on Friday."),
+    hit(path, 3, content.split("\n")[2]),
+  ];
+  const click = label => ui.button(label).props.onClick({ currentTarget: ui.button(label) });
+  const location = () => ui.nodes().find(node => node.props.class === "sidebar-location path-label");
+  const pane = () => ui.nodes().find(node => node.tag === "section");
+  const marks = () => ui.nodes().filter(node => node.tag === "mark").map(renderedText);
+  const picking = click("Open Notebook");
+  ui.calls.shift().resolve(selection("scope", ["A/Local.md", ...rows.map(row => row.path)]));
+  await picking;
+  assert.equal(ui.focused, ui.button("A/Local.md"));
+  await click("Browse folders");
+  await click("Open folder A/");
+  assert.equal(ui.focused, location());
+  assert.equal(renderedText(location()), "A/");
+
+  const searching = ui.submitSearch("friday");
+  const search = ui.calls.shift();
+  assert.equal(search.command, "search_notebook");
+  assert.equal(search.args.phrase, "friday");
+  search.resolve(searchReply(search, rows));
+  await searching;
+  pane().scrollTop = 83;
+  ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
+  const opening = click(sourceLabel(rows[1]));
+  const source = ui.calls.shift();
+  assert.equal(source.command, "show_source");
+  assert.equal(source.args.ordinal, 1);
+  assert.equal(source.args.generation, search.args.order);
+  source.resolve(sourceReply(source, rows[1], content));
+  await opening;
+  assert.equal(renderedText(ui.focused), rows[1].excerpt);
+  assert.equal(renderedText(location()), "A/");
+  assert.deepEqual(marks(), ["Friday"]);
+  await click("Read");
+  assert.deepEqual(marks(), ["Friday"]);
+  await click("Source");
+
+  pane().scrollTop = 170;
+  await click("Show containing folder");
+  assert.equal(renderedText(location()), "Projects/Atlas/");
+  assert.equal(ui.button(path).props["aria-current"], "true");
+  await click("Up to parent folder");
+  assert.equal(renderedText(location()), "Projects/");
+  assert.equal(pane().scrollTop, 170);
+  assert.deepEqual(marks(), ["Friday"]);
+  assert.equal(ui.calls.length, 0);
+
+  const cancelling = click("Open Notebook");
+  const picker = ui.calls.shift();
+  assert.equal(picker.command, "choose_notebook");
+  picker.resolve(null);
+  await cancelling;
+  assert.equal(renderedText(location()), "Projects/");
+  assert.equal(pane().scrollTop, 170);
+  assert.deepEqual(marks(), ["Friday"]);
+
+  await click("Back to results");
+  assert.equal(renderedText(location()), "Projects/");
+  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, "friday");
+  assert.ok(ui.button(sourceLabel(rows[0])));
+  assert.equal(ui.focused, ui.button(sourceLabel(rows[1])));
+  assert.equal(ui.focused.props["aria-current"], "true");
+  assert.equal(pane().scrollTop, 83);
+  assert.deepEqual(marks(), []);
+  await click("All notes");
+  const reading = click(path);
+  const read = ui.calls.shift();
+  assert.equal(read.command, "read_note");
+  read.resolve({ ...read.args, content, revision: null });
+  await reading;
+  assert.deepEqual(marks(), []);
+  assert.ok(ui.nodes().every(node => node.text !== "Back to results"));
+  assert.equal(ui.calls.length, 0);
+});
+
+test("search decoration caps repeated matches and preserves literal Markdown", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("A.md", 2);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("scope", [row.path]));
+  await picking;
+
+  const searching = ui.submitSearch("x");
+  const search = ui.calls.shift();
+  search.resolve(searchReply(search, [row]));
+  await searching;
+  const opening = ui.button(sourceLabel(row)).props.onClick();
+  const open = ui.calls.shift();
+  const line = "x".repeat(100_000) + "\rX😀x";
+  const content = "\uFEFF  ```\r\n" + line;
+  open.resolve(sourceReply(open, row, content));
+  await opening;
+
+  function assertCappedText(label) {
+    const pre = ui.nodes().find(node => node.props["aria-label"] === label);
+    assert.ok(pre);
+    assert.equal(ui.nodes().filter(node => node.tag === "mark").length, 256);
+    assert.equal(renderedText(pre), content);
+  }
+  assertCappedText("Markdown source");
+  const read = ui.button("Read");
+  await read.props.onClick({ currentTarget: read });
+  assertCappedText("Literal Markdown preview");
+});
+
+test("stale results offer explicit refresh and expired search and source replies are ignored", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("A.md", 2);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("old", ["A.md", "B.md"]));
+  await picking;
+
+  const older = ui.submitSearch("older");
+  const oldSearch = ui.calls.shift();
+  const current = ui.submitSearch("Friday");
+  const newSearch = ui.calls.shift();
+  newSearch.resolve(searchReply(newSearch, [row]));
+  await current;
+  oldSearch.resolve(searchReply(oldSearch, [hit("B.md", 1)]));
+  await older;
+  assert.ok(ui.button(sourceLabel(row)));
+
+  const denied = ui.button(sourceLabel(row)).props.onClick();
+  ui.calls.shift().reject("source_changed");
+  await denied;
+  assert.ok(ui.nodes().some(node => node.props.role === "alert" && node.text.includes("source changed")));
+  assert.ok(!ui.nodes().some(node => node.tag === "pre"));
+
+  const refresh = ui.button("Search again").props.onClick();
+  const refreshed = ui.calls.shift();
+  assert.equal(refreshed.args.phrase, "Friday");
+  refreshed.resolve(searchReply(refreshed, [row]));
+  await refresh;
+  const pending = ui.button(sourceLabel(row)).props.onClick();
+  const oldSource = ui.calls.shift();
+  const read = ui.button("B.md").props.onClick();
+  const note = ui.calls.shift();
+  note.resolve({ session: "old", path: "B.md", content: "ordinary note Friday" });
+  await read;
+  oldSource.resolve(sourceReply(oldSource, row, "A\nFriday"));
+  await pending;
+  assert.ok(ui.nodes().some(node => node.tag === "p" && renderedText(node) === "ordinary note Friday"));
+  assert.ok(ui.nodes().every(node => node.tag !== "mark" && !("data-source-line" in node.props)));
+
+  const late = ui.submitSearch("old session");
+  const lateSearch = ui.calls.shift();
+  const replacement = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("new", ["A.md"]));
+  await replacement;
+  lateSearch.resolve(searchReply(lateSearch, [row]));
+  await late;
+  assert.equal(ui.nodes().find(node => node.tag === "input").props.value, "");
+  assert.ok(ui.nodes().every(node => node.props["aria-label"] !== sourceLabel(row)));
+});
+
+test("search distinguishes incomplete and empty, and Back is blocked throughout a draft", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", ["A.md"]));
+  await picking;
+  for (const incomplete of [false, true]) {
+    const searching = ui.submitSearch("Friday");
+    const lookup = ui.calls.shift();
+    lookup.resolve(searchReply(lookup, [], { incomplete, truncated: incomplete }));
+    await searching;
+    assert.ok(ui.nodes().some(node => node.text === (incomplete
+      ? "No matches could be shown." : "No matches in this Notebook.")));
+    assert.equal(ui.nodes().some(node => node.text.includes("Search incomplete.")), incomplete);
+    assert.equal(ui.nodes().some(node => node.text.includes("More matches exist.")), incomplete);
+  }
+  const searching = ui.submitSearch("Friday");
+  const lookup = ui.calls.shift();
+  const row = hit("A.md", 2);
+  lookup.resolve(searchReply(lookup, [row]));
+  await searching;
+  const opening = ui.button(sourceLabel(row)).props.onClick();
+  const open = ui.calls.shift();
+  open.resolve(sourceReply(open, row, "heading\r\nFriday\r\nlast", "editable"));
+  await opening;
+  assert.equal(renderedText(ui.focused), "Friday");
+  assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")),
+    "heading\r\nFriday\r\nlast");
+  await ui.button("Edit Source").props.onClick();
+  assert.equal(ui.button("Back to results").props.disabled, true);
+  await ui.button("Back to results").props.onClick();
+  await ui.submitSearch();
+  assert.equal(ui.calls.length, 0);
+  assert.ok(ui.nodes().some(node => node.tag === "textarea"));
+  await ui.button("Cancel").props.onClick();
+  assert.ok(ui.nodes().every(node => node.tag !== "mark" && !("data-source-line" in node.props)));
+  await ui.button("Back to results").props.onClick();
+  assert.equal(ui.focused, ui.button(sourceLabel(row)));
+});
+
+test("Notebook separator handles bounded pointer and keyboard resize and the stacked breakpoint", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", ["A/Note.md"]));
+  await picking;
+  await ui.button("Browse folders").props.onClick();
+  await ui.button("Open folder A/").props.onClick();
+  const location = ui.focused;
+  assert.equal(renderedText(location), "A/");
+  const layout = () => ui.nodes().find(node => node.props.class === "notebook");
+  const divider = () => ui.nodes().find(node => node.props.role === "separator");
+  const values = () => ["min", "now", "max"].map(key => divider().props["aria-value" + key]);
+  const pointer = (handler, clientX, pointerId = 1) => divider().props[handler]({
+    currentTarget: divider(), pointerId, clientX, button: 0, isPrimary: true,
+  });
+  async function key(key) {
+    let prevented = false;
+    divider().props.onKeydown({ key, preventDefault() { prevented = true; } });
+    await nextTick();
+    assert.equal(prevented, true);
+  }
+
+  assert.deepEqual(values(), [176, 281, 720]);
+  assert.equal(layout().props.style, undefined);
+  assert.equal(divider().props["aria-orientation"], "vertical");
+  assert.equal(divider().props["aria-controls"], ui.nodes().find(node => node.tag === "nav").props.id);
+  assert.ok(divider().props["aria-label"]);
+  assert.equal(divider().props.tabindex, "0");
+
+  pointer("onPointerdown", 283);
+  assert.equal(divider().hasPointerCapture(1), true);
+  pointer("onPointermove", 400, 2);
+  await nextTick();
+  assert.equal(values()[1], 281);
+  pointer("onPointermove", 383);
+  await nextTick();
+  assert.equal(layout().props.style["--sidebar-width"], "381px");
+  pointer("onPointermove", 2000);
+  pointer("onPointercancel", 2000);
+  pointer("onPointermove", 0);
+  await nextTick();
+  assert.deepEqual(values(), [176, 720, 720]);
+  assert.equal(divider().hasPointerCapture(1), false);
+
+  pointer("onPointerdown", 720);
+  pointer("onPointermove", -100);
+  divider().releasePointerCapture(1);
+  pointer("onLostpointercapture", -100);
+  pointer("onPointermove", 700);
+  await nextTick();
+  assert.equal(values()[1], 176);
+  pointer("onPointerdown", 176);
+  pointer("onPointerup", 176);
+  assert.equal(divider().hasPointerCapture(1), false);
+
+  divider().focus();
+  await key("ArrowRight");
+  assert.equal(values()[1], 192);
+  assert.ok(ui.nodes().find(node => node.tag === "main").props.class.includes("keyboard-focus"));
+  await key("ArrowLeft");
+  assert.equal(values()[1], 176);
+  await key("End");
+  assert.equal(values()[1], 720);
+  await ui.resize(800);
+  assert.deepEqual(values(), [176, 480, 480]);
+  await key("Home");
+  assert.equal(values()[1], 176);
+  await key("ArrowRight");
+  pointer("onPointerdown", 192);
+  const handle = divider();
+  await ui.resize(576);
+  assert.equal(divider(), undefined);
+  assert.equal(handle.hasPointerCapture(1), false);
+  await ui.resize(820);
+  assert.deepEqual(values(), [176, 192, 500]);
+  assert.equal(renderedText(location), "A/");
+  assert.ok(ui.nodes().includes(location));
+  assert.equal(ui.calls.length, 0);
+});
+
+test("verified literal marks survive view toggles and preserve preview blocks and inert text", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const row = hit("A.md", 1);
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", [row.path]));
+  await picking;
+  const phrase = "種🧭.[x]";
+  const original = "種🧭.[X]";
+  const marks = () => ui.nodes().filter(node => node.tag === "mark");
+  const toggle = label => ui.button(label).props.onClick({ currentTarget: ui.button(label) });
+  const cases = [
+    [
+      `# ${original}\n\nA <img src=x> ${original} and ${phrase}\n\n- ${original}\n\n4. ${original}\n\n> ${original}\n\n~~~\n${original}\n~~~`,
+      ["div", "p", "p", "li", "li", "blockquote", "code"],
+      [original, original, phrase, original, original, original, original],
+    ],
+    [`<script>${original}</script>\n# ${phrase}`, ["pre", "pre"], [original, phrase]],
+  ];
+  for (const [content, parents, expectedMarks] of cases) {
+    const searching = ui.submitSearch(phrase);
+    const lookup = ui.calls.shift();
+    await nextTick();
+    assert.equal(marks().length, 0);
+    lookup.resolve(searchReply(lookup, [row]));
+    await searching;
+    const opening = ui.button(sourceLabel(row)).props.onClick();
+    const source = ui.calls.shift();
+    assert.equal(marks().length, 0);
+    source.resolve(sourceReply(source, row, content));
+    await opening;
+    assert.deepEqual(marks().map(renderedText), [original]);
+    assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), content);
+    await toggle("Read");
+    assert.deepEqual(marks().map(mark => mark.parent.tag), parents);
+    assert.deepEqual(marks().map(renderedText), expectedMarks);
+    assert.ok(ui.nodes().every(node => node.tag !== "script" && node.tag !== "img"));
+    if (parents[0] === "pre") assert.equal(renderedText(marks()[0].parent), content);
+    await toggle("Source");
+    assert.deepEqual(marks().map(renderedText), [original]);
+    assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), content);
+
+    const selecting = ui.button(row.path).props.onClick();
+    const read = ui.calls.shift();
+    read.resolve({ session: "1", path: row.path, content });
+    await selecting;
+    assert.equal(marks().length, 0);
+    await toggle("Read");
+    assert.equal(marks().length, 0);
+  }
 });

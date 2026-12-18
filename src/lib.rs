@@ -23,7 +23,7 @@ pub use backlinks::{Backlink, BacklinkResults, backlinks};
 #[doc(hidden)]
 pub use resolve::collection::experimental_resolve;
 pub use resolve::{Resolution, resolve};
-pub use search::{SearchHit, SearchResults, search};
+pub use search::{ListedSearch, SearchHit, SearchResults, SearchSource, search, search_listed};
 
 const INDEX_INPUT_LIMIT: &str = "Notebook exceeds the cache input size limit";
 

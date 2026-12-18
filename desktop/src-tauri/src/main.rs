@@ -9,7 +9,9 @@ mod macos_quit;
 mod notebook;
 
 use local_fs::LocalFs;
-use notebook::{Browser, Error, FolderPicker, NoteRead, SaveOutcome, Selection};
+use notebook::{
+    Browser, Error, FolderPicker, NoteRead, SaveOutcome, SearchReply, Selection, SourceReply,
+};
 
 struct NativePicker;
 
@@ -57,6 +59,9 @@ fn error_code(error: Error) -> &'static str {
         Error::InactiveSession => "inactive_session",
         Error::UnlistedPath => "unlisted_path",
         Error::CannotRead => "cannot_read",
+        Error::InvalidSearch => "invalid_search",
+        Error::SearchExpired => "search_expired",
+        Error::SourceChanged => "source_changed",
         Error::Internal => "internal",
     }
 }
@@ -91,6 +96,39 @@ async fn read_note(
             path,
             note,
         })
+    })
+    .await
+    .map_err(|_| error_code(Error::Internal))?
+}
+
+#[tauri::command]
+async fn search_notebook(
+    app: AppHandle,
+    session: String,
+    order: u64,
+    phrase: String,
+) -> Result<SearchReply, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Browser<LocalFs>>()
+            .search(&session, order, &phrase)
+            .map_err(error_code)
+    })
+    .await
+    .map_err(|_| error_code(Error::Internal))?
+}
+
+#[tauri::command]
+async fn show_source(
+    app: AppHandle,
+    session: String,
+    generation: u64,
+    ordinal: usize,
+    order: u64,
+) -> Result<SourceReply, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Browser<LocalFs>>()
+            .show_source(&session, generation, ordinal, order)
+            .map_err(error_code)
     })
     .await
     .map_err(|_| error_code(Error::Internal))?
@@ -133,6 +171,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             choose_notebook,
             read_note,
+            search_notebook,
+            show_source,
             save_note
         ])
         .setup(|app| {

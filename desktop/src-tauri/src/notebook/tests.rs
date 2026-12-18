@@ -6,7 +6,7 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-struct Pick(Option<PathBuf>);
+pub(super) struct Pick(pub(super) Option<PathBuf>);
 
 impl FolderPicker for Pick {
     fn pick_folder(&self) -> Option<PathBuf> {
@@ -14,10 +14,10 @@ impl FolderPicker for Pick {
     }
 }
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "rkn-desktop-test-{}-{}",
@@ -35,7 +35,7 @@ impl Drop for Scratch {
     }
 }
 
-fn select(browser: &Browser<impl NotebookFs>, root: &Path) -> Selection {
+pub(super) fn select(browser: &Browser<impl NotebookFs>, root: &Path) -> Selection {
     browser
         .choose(&Pick(Some(root.to_owned())))
         .unwrap()
