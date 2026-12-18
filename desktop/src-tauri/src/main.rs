@@ -1,0 +1,116 @@
+use std::path::PathBuf;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
+
+mod local_fs;
+mod notebook;
+
+use local_fs::LocalFs;
+use notebook::{Browser, Error, FolderPicker, Selection};
+
+struct NativePicker;
+
+impl FolderPicker for NativePicker {
+    fn pick_folder(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Choose Notebook")
+            .pick_folder()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotebookResponse {
+    session: String,
+    label: String,
+    paths: Vec<String>,
+    diagnostic_count: usize,
+}
+
+impl From<Selection> for NotebookResponse {
+    fn from(selection: Selection) -> Self {
+        Self {
+            session: selection.session,
+            label: selection.label,
+            paths: selection.paths,
+            diagnostic_count: selection.diagnostic_count,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NoteResponse {
+    session: String,
+    path: String,
+    content: String,
+}
+
+fn error_code(error: Error) -> &'static str {
+    match error {
+        Error::PickerBusy => "picker_busy",
+        Error::CannotOpen => "cannot_open",
+        Error::NotebookChanged => "notebook_changed",
+        Error::InactiveSession => "inactive_session",
+        Error::UnlistedPath => "unlisted_path",
+        Error::CannotRead => "cannot_read",
+        Error::Internal => "internal",
+    }
+}
+
+#[tauri::command]
+async fn choose_notebook(app: AppHandle) -> Result<Option<NotebookResponse>, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Browser<LocalFs>>()
+            .choose(&NativePicker)
+            .map(|selection| selection.map(NotebookResponse::from))
+            .map_err(error_code)
+    })
+    .await
+    .map_err(|_| error_code(Error::Internal))?
+}
+
+#[tauri::command]
+async fn read_note(
+    app: AppHandle,
+    session: String,
+    path: String,
+) -> Result<NoteResponse, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let content = app
+            .state::<Browser<LocalFs>>()
+            .read(&session, &path)
+            .map_err(error_code)?;
+        Ok(NoteResponse {
+            session,
+            path,
+            content,
+        })
+    })
+    .await
+    .map_err(|_| error_code(Error::Internal))?
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Browser::new(LocalFs))
+        .invoke_handler(tauri::generate_handler![choose_notebook, read_note])
+        .setup(|app| {
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("RuneKnowledge")
+                .inner_size(1040.0, 680.0)
+                .min_inner_size(550.0, 370.0)
+                .devtools(false)
+                .on_navigation(|url| {
+                    matches!(
+                        url.as_str(),
+                        "tauri://localhost/" | "tauri://localhost/index.html"
+                    )
+                })
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("failed to run RuneKnowledge desktop");
+}
