@@ -5,6 +5,7 @@ import NoteReader from "./NoteReader.vue";
 import { notebookFolders, pathGroups } from "./reader";
 import { noteBacklinks, type Backlinks, chooseNotebook, readNote, saveNote, searchNotebook, showSource, type Note, type Notebook, type SearchResults } from "./notebook";
 
+import type { EditorBinding, EditorSelection } from "./markdown-edit";
 import { editableSource, exactSource } from "./source-edit";
 
 const props = defineProps<{ closeGuardUnavailable?: boolean }>();
@@ -86,11 +87,14 @@ const visibleGroups = computed(() => folder.value
 const breadcrumbs = computed(() => selectedPath.value?.split("/") ?? []);
 
 const keyboardFocus = ref(false);
+const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 function usePointerFocus() { keyboardFocus.value = false; }
 function useKeyboardFocus(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
   const doc = focusedPane.value === "beside" ? besideDocument.value
     : focusedPane.value === "primary" ? activeDocument.value : undefined;
-  if (doc?.draft && event.key.toLowerCase() === "s" && (event.metaKey || event.ctrlKey)
+  const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (doc?.draft && event.key.toLowerCase() === "s" && modifier
     && !event.altKey && !event.shiftKey) {
     if (event.isComposing || event.keyCode === 229 || doc.composing) return;
     event.preventDefault();
@@ -189,7 +193,8 @@ interface EditorDocument {
   recovering: boolean;
   external: Note | null;
   status: string;
-  selection?: { start: number; end: number; direction: "forward" | "backward" | "none"; scroll: number };
+  selection?: EditorSelection;
+  history?: EditorBinding["history"];
 }
 
 const documents = shallowReactive(new Map<string, EditorDocument>());
@@ -211,10 +216,7 @@ const activeDocument = computed(() => selectedPath.value === null
   ? undefined : documents.get(selectedPath.value));
 const note = computed(() => activeDocument.value?.note ?? null);
 const draft = computed(() => activeDocument.value?.draft ?? null);
-const draftText = computed(() => activeDocument.value?.text ?? "");
 const composing = computed(() => activeDocument.value?.composing ?? false);
-const saving = computed(() => activeDocument.value?.saving ?? false);
-const recovering = computed(() => activeDocument.value?.recovering ?? false);
 const external = computed(() => activeDocument.value?.external ?? null);
 const saveStatus = computed(() => activeDocument.value?.status ?? "");
 const hasDrafts = computed(() => [...documents.values()].some(doc => doc.draft));
@@ -339,6 +341,7 @@ async function edit(beside = false) {
   if (!beside) sourceMatch.value = null;
   doc.draft = { session: current.session, path: current.path, revision: current.revision,
     original: current.content, format };
+  doc.history = shallowReactive({ undo: [], redo: [] });
   doc.text = format.text;
   doc.external = null;
   doc.status = "";
@@ -346,22 +349,38 @@ async function edit(beside = false) {
   if (editorInFocus(doc)) (beside ? besideEditor.value?.field : editor.value)?.focus();
 }
 
-function changeSource(event: Event, doc = activeDocument.value) {
-  if (!doc?.draft || doc.saving || doc.recovering) return;
-  doc.text = (event.target as HTMLTextAreaElement).value;
+// A binding belongs to a particular draft and pane. Save recovery can replace
+// the revision metadata without changing the identity of the draft history.
+function bindEditor(doc: EditorDocument | undefined, beside: boolean): EditorBinding | undefined {
+  const history = doc?.history;
+  if (!doc || !history) return;
+  const key = Symbol();
+  const current = () => doc.history === history
+    && (beside ? besideDocument.value : activeDocument.value) === doc;
+  return {
+    key,
+    current,
+    writable: () => current() && !doc.saving && !doc.recovering,
+    get text() { return doc.text; },
+    get composing() { return doc.composing; },
+    history,
+    update(state) {
+      doc.text = state.text;
+      doc.selection = state.selection;
+    },
+    compose(value) { doc.composing = value; },
+    async save() { if (current()) await save(doc); },
+    async recover() { if (current()) await recover(doc); },
+    discard() { if (current()) discard(doc); },
+  };
 }
 
-function startComposition(doc = activeDocument.value) {
-  if (doc?.draft && !doc.saving && !doc.recovering) doc.composing = true;
-}
-
-function endComposition(event: CompositionEvent, doc = activeDocument.value) {
-  changeSource(event, doc);
-  if (doc) doc.composing = false;
-}
+const primaryBinding = computed(() => bindEditor(activeDocument.value, false));
+const besideBinding = computed(() => bindEditor(besideDocument.value, true));
 
 function finishEdit(doc: EditorDocument, message: string) {
   doc.draft = null;
+  doc.history = undefined;
   doc.text = "";
   doc.external = null;
   doc.composing = false;
@@ -1017,12 +1036,11 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               <h2 class="note-title path-label"><bdi>{{ breadcrumbs.at(-1) }}</bdi></h2>
             </template>
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
-            <DraftEditor v-if="draft" :key="draft.path" ref="primaryEditor" id="source-draft"
-              :draft="draft" :draft-text="draftText" :source="source" :external="external"
-              :saving="saving" :recovering="recovering" :composing="composing" :dirty="dirty"
-              :save="() => save()" :recover="() => recover()" :discard="() => discard()"
-              @input="changeSource($event)" @compositionstart="startComposition()"
-              @compositionend="endComposition($event)" />
+            <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
+              ref="primaryEditor" id="source-draft" :binding="primaryBinding"
+              :draft="draft" :source="source" :external="external" :dirty="dirty"
+              :saving="activeDocument.saving" :recovering="activeDocument.recovering"
+              @keyboard="keyboardFocus = true" />
             <p v-else-if="reading" role="status">Reading note…</p>
             <div v-else-if="noteError" role="alert">
               <p>{{ noteError }} You can retry or reopen the Notebook.</p>
@@ -1075,14 +1093,11 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 ref="besideEditButton" @click="edit(true)">Edit Source</button>
             </div>
             <p v-if="besideDocument?.status" role="status">{{ besideDocument.status }}</p>
-            <DraftEditor v-if="besideDocument?.draft" ref="besideEditor" id="beside-source-draft"
-              :draft="besideDocument.draft" :draft-text="besideDocument.text"
-              :source="draftSource(besideDocument)" :external="besideDocument.external"
+            <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
+              ref="besideEditor" id="beside-source-draft" :binding="besideBinding"
+              :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
               :saving="besideDocument.saving" :recovering="besideDocument.recovering"
-              :composing="besideDocument.composing" :dirty="isDirty(besideDocument)"
-              :save="() => save(besideDocument)" :recover="() => recover(besideDocument)" :discard="() => discard(besideDocument)"
-              @input="changeSource($event, besideDocument)" @compositionstart="startComposition(besideDocument)"
-              @compositionend="endComposition($event, besideDocument)" />
+              :dirty="isDirty(besideDocument)" @keyboard="keyboardFocus = true" />
             <p v-else-if="besideReading" role="status">Reading note…</p>
             <div v-else-if="besideError" role="alert">
               <p>Could not read this note.</p>

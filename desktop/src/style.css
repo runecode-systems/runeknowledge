@@ -336,3 +336,15 @@ mark {
 .note-backlinks { margin-block-start: 1.5rem; }
 .note-backlinks button { overflow-wrap: anywhere; }
 .edit-split .side-preview { max-block-size: 32rem; overflow: auto; }
+
+.markdown-commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-block-end: 1rem;
+}
+
+.markdown-commands kbd {
+  margin-inline-start: .25rem;
+  color: var(--text-muted);
+}

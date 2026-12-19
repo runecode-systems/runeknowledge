@@ -2,9 +2,75 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
+import { appendTransaction, applyCommand, markdownCommands, replay, transaction } from "../src/markdown-edit.ts";
+import { editableSource, exactSource } from "../src/source-edit.ts";
 import { createRenderer, markRaw, nextTick } from "vue";
 import { compileScript, parse } from "vue/compiler-sfc";
 import { notebookFolders, pathGroups, previewMarkdown, splitLiteral } from "../src/reader.ts";
+
+function editState(text, start = 0, end = start, direction = "backward") {
+  return { text, selection: { start, end, direction, scroll: 23 } };
+}
+
+test("Markdown commands preserve exact unaffected source and map selections", () => {
+  const original = "\uFEFFfirst 🧭\r\n\tlast line  ";
+  const format = editableSource(original);
+  const before = editState(format.text, 0, 8);
+  const bold = applyCommand("bold", before);
+  assert.equal(exactSource(format, bold.text), "\uFEFF**first 🧭**\r\n\tlast line  ");
+  assert.deepEqual(bold.selection, { start: 2, end: 10, direction: "backward", scroll: 23 });
+  for (const { id } of markdownCommands) {
+    for (const [start, end, direction] of [[0, 0, "none"], [0, 8, "forward"], [0, 9, "backward"], [20, 20, "none"]]) {
+      const state = editState(format.text, start, end, direction);
+      const after = applyCommand(id, state);
+      const edit = transaction(state, after);
+      assert.ok(edit, `command ${id} changes [${start}, ${end}]`);
+      assert.deepEqual(replay(after.text, edit, false), state);
+      assert.deepEqual(replay(state.text, edit, true), after);
+    }
+  }
+  const invalid = editState("🧭", 1);
+  for (const { id } of markdownCommands) assert.equal(applyCommand(id, invalid), invalid);
+
+  const listText = "  - [X] 觀測  \n\n\t2) e\u0301 👩‍🔬\nuntouched";
+  const lists = editState(listText, 0, listText.indexOf("untouched"));
+  assert.equal(applyCommand("checklist", lists).text, "  - [X] 觀測  \n\n\t- [ ] e\u0301 👩‍🔬\nuntouched");
+  assert.equal(applyCommand("numbered", lists).text, "  1. 觀測  \n\n\t2. e\u0301 👩‍🔬\nuntouched");
+  assert.equal(applyCommand("bullet", lists).text, "  - 觀測  \n\n\t- e\u0301 👩‍🔬\nuntouched");
+  assert.equal(applyCommand(2, editState("## A\u2028B\u2029C  ")).text, "A\u2028B\u2029C  ");
+  assert.equal(applyCommand(6, editState("## Title")).text, "###### Title");
+  assert.deepEqual(applyCommand("link", editState("Atlas", 0, 5)), editState("[Atlas]()", 8, 8, "none"));
+  assert.deepEqual(applyCommand("link", editState("", 0)), editState("[]()", 1, 1, "none"));
+  const fencedLine = applyCommand("code", editState("a\nb", 1, 2));
+  assert.equal(fencedLine.text, "```\na\n```\nb");
+  assert.equal(fencedLine.text.slice(fencedLine.selection.start, fencedLine.selection.end), "\n");
+  const code = "  ```` inside  ";
+  assert.equal(applyCommand("code", editState(code, 3)).text, "`````\n" + code + "\n`````");
+});
+
+test("history deltas retain whole Unicode scalars and stay bounded", () => {
+  const from = editState("x😀end", 1, 3);
+  const to = editState("x😁end", 3);
+  const edit = transaction(from, to);
+  assert.equal(edit.removed, "😀");
+  assert.equal(edit.inserted, "😁");
+  assert.equal(transaction(from, from), null);
+  let stack = [];
+  for (let i = 0; i < 110; i++) stack = appendTransaction(stack, edit);
+  assert.equal(stack.length, 100);
+  const large = editState("x".repeat(2 * 1024 * 1024 + 1));
+  const selection = editState(large.text.slice(1), 0, large.text.length - 1);
+  for (const [before, after] of [
+    [selection, applyCommand("bold", selection)],
+    [from, large],
+    [large, from],
+  ]) {
+    const newest = transaction(before, after);
+    assert.deepEqual(appendTransaction(stack, newest), [newest]);
+    assert.deepEqual(replay(after.text, newest, false), before);
+    assert.deepEqual(replay(before.text, newest, true), after);
+  }
+});
 
 test("literal emphasis compares lowercase scalars and keeps non-overlapping original slices", () => {
   assert.deepEqual(splitLiteral("🧭 É.K  é.k ÉxK", " é.k "), ["🧭", " É.K ", "", " é.k ", "ÉxK"]);
@@ -160,7 +226,11 @@ function componentUrl(name, imports) {
 const sourceEditUrl = new URL("../src/source-edit.ts", import.meta.url).href;
 const readerUrl = new URL("../src/reader.ts", import.meta.url).href;
 const noteReaderUrl = componentUrl("NoteReader", { "./reader": readerUrl });
-const draftEditorUrl = componentUrl("DraftEditor", { "./NoteReader.vue": noteReaderUrl });
+const markdownEditUrl = new URL("../src/markdown-edit.ts", import.meta.url).href;
+const draftEditorUrl = componentUrl("DraftEditor", {
+  "./NoteReader.vue": noteReaderUrl,
+  "./markdown-edit": markdownEditUrl,
+});
 const { default: App } = await import(componentUrl("App", {
   "./reader": readerUrl,
   "./source-edit": sourceEditUrl,
@@ -171,11 +241,15 @@ const { default: App } = await import(componentUrl("App", {
 
 const renderedText = node => node.text + node.children.map(renderedText).join("");
 
-function mount() {
+const macKeys = { metaKey: true, ctrlKey: false };
+const linuxKeys = { metaKey: false, ctrlKey: true };
+
+function mount(platform = "MacIntel") {
+  Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: platform });
   const root = { children: [] };
   const calls = [];
   const listeners = new Map();
-  const document = { documentElement: {} };
+  const document = { documentElement: {}, get activeElement() { return focused; } };
   let viewport = 1040;
   let focused;
   function* descendants(node) {
@@ -194,6 +268,7 @@ function mount() {
       hasPointerCapture(id) { return captured === id; },
       releasePointerCapture() { captured = undefined; },
       focus() {
+        if (focused !== this) focused?.props.onBlur?.();
         focused = this;
         let stopped = false;
         const event = { target: this, stopPropagation() { stopped = true; } };
@@ -231,7 +306,10 @@ function mount() {
     createComment: () => node("#comment"),
     setText: (target, text) => { target.text = text; },
     setElementText: (target, text) => { target.text = text; target.children = []; },
-    patchProp: (target, key, previous, value) => { target.props[key] = value; },
+    patchProp(target, key, previous, value) {
+      target.props[key] = value;
+      if (target.tag === "textarea" && key === "value") target.value = value;
+    },
     parentNode: child => child.parent,
     nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1],
     insert(child, parent, anchor) {
@@ -712,6 +790,12 @@ test("missing acknowledgement times out and ignores a late reply during recovery
   assert.equal(editing.props.value, "draft");
   recovery.resolve({ session: "1", path: "A.md", content: "original", sameBase: true, revision: "fresh" });
   await reread;
+  ui.button("Undo").props.onClick();
+  await nextTick();
+  assert.equal(editing.value, "original");
+  ui.button("Redo").props.onClick();
+  await nextTick();
+  assert.equal(editing.value, "draft");
   const retry = ui.button("Save").props.onClick();
   const save = ui.calls.shift();
   assert.deepEqual(save.args, { session: "1", path: "A.md", source: "draft", revision: "fresh" });
@@ -761,6 +845,15 @@ test("stale saves retain the draft and block overwrite after rereading", async t
   assert.equal(ui.button("Save").props.disabled, true);
   assert.equal(editing.props.value, "draft");
   assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
+
+  ui.button("Undo").props.onClick();
+  await nextTick();
+  assert.equal(editing.value, "original");
+  assert.equal(saveButton.props.disabled, true);
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === "external"));
+  ui.button("Redo").props.onClick();
+  await nextTick();
+  assert.equal(editing.value, "draft");
 
   assert.equal(ui.protectClose(), true);
   await ui.button("Discard changes").props.onClick();
@@ -1385,6 +1478,190 @@ test("verified literal marks survive view toggles and preserve preview blocks an
   }
 });
 
+function editorKey(field, key, code, options = {}) {
+  let prevented = false;
+  field.parent.parent.parent.props.onKeydown({
+    key, code, target: field, ...macKeys, shiftKey: false,
+    preventDefault() { prevented = true; }, ...options,
+  });
+  return prevented;
+}
+
+function historyInput(field, inputType, options = {}) {
+  const event = {
+    target: field, inputType, isTrusted: true, cancelable: true, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    ...options,
+  };
+  field.props.onBeforeinput(event);
+  return event;
+}
+
+function editInput(field, inputType, value, caret, options = {}) {
+  const event = { target: field, inputType, ...options };
+  field.props.onBeforeinput(event);
+  field.value = value;
+  field.setSelectionRange(caret, caret, "none");
+  field.props.onInput(event);
+}
+
+test("platform shortcuts respect the native modifier and handled events", async () => {
+  for (const [platform, expected, rejected, label] of [
+    ["MacIntel", macKeys, linuxKeys, "Meta"],
+    ["Linux x86_64", linuxKeys, macKeys, "Control"],
+  ]) {
+    const ui = mount(platform);
+    try {
+      const field = await editableNote(ui, "text");
+      field.setSelectionRange(0, 4, "forward");
+      for (const key of ["b", "k", "z"]) {
+        assert.equal(editorKey(field, key, "Key" + key.toUpperCase(), rejected), false);
+      }
+      assert.equal(editorKey(field, "b", "KeyB", { ...expected, defaultPrevented: true }), false);
+      assert.equal(field.value, "text");
+      assert.equal(ui.button("Undo").props["aria-keyshortcuts"], label + "+Z");
+      assert.equal(ui.button("Save").props["aria-keyshortcuts"], label + "+S");
+      assert.equal(editorKey(field, "b", "KeyB", expected), true);
+      assert.equal(field.value, "**text**");
+      await ui.dispatch("keydown", { key: "s", ...rejected });
+      await ui.dispatch("keydown", { key: "s", ...expected, defaultPrevented: true });
+      assert.equal(ui.calls.length, 0);
+    } finally { ui.unmount(); }
+  }
+});
+
+test("typing and directional deletion group within time, size and caret boundaries", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "aaaa");
+  field.setSelectionRange(1, 1, "none");
+  editInput(field, "insertText", "aaaaa", 2);
+  now += 200;
+  editInput(field, "insertText", "aaaaaa", 3);
+  now += 751;
+  editInput(field, "insertText", "aaabaaa", 4);
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aaaaaa");
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aaaa");
+
+  field.setSelectionRange(2, 2, "none");
+  editInput(field, "deleteContentBackward", "aaa", 1);
+  editInput(field, "deleteContentBackward", "aa", 0);
+  editInput(field, "deleteContentForward", "a", 0);
+  editInput(field, "deleteContentForward", "", 0);
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aa");
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aaaa");
+  assert.equal(field.selectionStart, 2);
+
+  for (let i = 1; i <= 129; i++) {
+    editInput(field, "insertText", "aa" + "x".repeat(i) + "aa", 2 + i);
+  }
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aa" + "x".repeat(128) + "aa");
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aaaa");
+  editInput(field, "insertText", "aaxaa", 3);
+  editorKey(field, "ArrowLeft", "ArrowLeft", { metaKey: false });
+  field.setSelectionRange(2, 2, "none");
+  editInput(field, "insertText", "aayxaa", 3);
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  assert.equal(field.value, "aaxaa");
+});
+
+test("IME commit order and cancellation preserve a single composition transaction", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "base");
+  field.setSelectionRange(4, 4, "none");
+  editInput(field, "insertText", "base!", 5);
+  for (const order of ["before", "after", "late plain", "late plain without data", "cancel"]) {
+    field.props.onCompositionstart();
+    editInput(field, "insertCompositionText", "base!と", 6, { isComposing: true });
+    assert.equal(editorKey(field, "z", "KeyZ", { isComposing: true }), true);
+    assert.equal(editorKey(field, "Process", "KeyZ", { keyCode: 229 }), true);
+    assert.equal(historyInput(field, "historyUndo").defaultPrevented, true);
+    const native = historyInput(field, "historyUndo", { cancelable: false });
+    field.value = "competing mutation";
+    field.props.onInput(native);
+    assert.equal(field.value, "base!と");
+    assert.equal(field.selectionStart, 6);
+
+    const plain = order.startsWith("late plain");
+    const complete = () => editInput(field, plain ? "insertText" : "insertFromComposition",
+      "base!東京", 7, { data: order.endsWith("without data") ? null : "東京" });
+    if (order === "before") complete();
+    if (order === "cancel") editInput(field, "deleteCompositionText", "base!", 5);
+    field.props.onCompositionend({ target: field, data: order === "cancel" ? "" : "東京" });
+    if (order === "after" || plain) complete();
+    assert.equal(editorKey(field, "z", "KeyZ"), true);
+    assert.equal(field.value, order === "cancel" ? "base" : "base!");
+    assert.equal(editorKey(field, "Z", "KeyZ", { shiftKey: true }), true);
+    assert.equal(field.value, order === "cancel" ? "base!" : "base!東京");
+    if (order !== "cancel") assert.equal(editorKey(field, "z", "KeyZ"), true);
+  }
+  assert.equal(ui.calls.length, 0);
+});
+
+test("palette keyboard focus, selection, native history events and redo branching", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "first 🧭\nkeep  ");
+  field.setSelectionRange(0, 8, "backward");
+  field.scrollTop = 12;
+  const commands = ui.button("Commands");
+  const bold = () => ui.nodes().find(node => node.props["aria-keyshortcuts"] === "Meta+B");
+  assert.equal(editorKey(field, "b", "KeyB", { target: commands }), false);
+  assert.equal(editorKey(field, "P", "KeyP", { shiftKey: true }), true);
+  await nextTick();
+  assert.equal(commands.props["aria-expanded"], true);
+  assert.match(ui.focused.props["aria-keyshortcuts"], /Meta\+1/);
+  assert.match(ui.nodes().find(node => node.tag === "main").props.class, /keyboard-focus/);
+  assert.equal(editorKey(field, "Escape", "Escape", { target: ui.focused }), true);
+  await nextTick();
+  assert.equal(commands.props["aria-expanded"], false);
+  assert.equal(ui.focused, field);
+  assert.equal(ui.button("Undo").props.disabled, true);
+  await commands.props.onClick();
+  await nextTick();
+  bold().props.onClick();
+  await nextTick();
+  assert.equal(field.value, "**first 🧭**\nkeep  ");
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop],
+    [2, 10, "backward", 12]);
+
+  field.props.onBeforeinput({
+    target: field, isTrusted: true, inputType: "historyUndo", cancelable: true,
+    preventDefault() { this.prevented = true; },
+  });
+  await nextTick();
+  assert.equal(field.value, "first 🧭\nkeep  ");
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop],
+    [0, 8, "backward", 12]);
+  assert.equal(ui.protectClose(), false);
+
+  field.props.onBeforeinput({ target: field, isTrusted: true, inputType: "historyRedo", cancelable: false });
+  field.value = "browser history must be replaced";
+  field.props.onInput({ target: field, isTrusted: true, inputType: "historyRedo" });
+  assert.equal(field.value, "**first 🧭**\nkeep  ");
+  assert.equal(editorKey(field, "z", "KeyZ"), true);
+  field.props.onBeforeinput({ inputType: "insertFromPaste" });
+  field.value = "paste\nkeep  ";
+  field.setSelectionRange(5, 5, "none");
+  field.props.onInput({ target: field, inputType: "insertFromPaste" });
+  await nextTick();
+  assert.equal(ui.button("Redo").props.disabled, true);
+  ui.button("Undo").props.onClick();
+  await nextTick();
+  assert.equal(field.value, "first 🧭\nkeep  ");
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection], [0, 8, "backward"]);
+  assert.equal(ui.calls.length, 0);
+});
+
 test("nested draft previews inert source and keyboard Save stays bound to its exact tab", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -1420,7 +1697,7 @@ test("nested draft previews inert source and keyboard Save stays bound to its ex
   assert.ok(renderedText(preview).includes("<img src=remote>"));
   assert.ok(!ui.nodes().some(node => node.tag === "img"));
   let prevented = false;
-  await ui.dispatch("keydown", { key: "s", ctrlKey: true, preventDefault() { prevented = true; } });
+  await ui.dispatch("keydown", { key: "s", ...macKeys, preventDefault() { prevented = true; } });
   assert.ok(prevented);
   const save = ui.calls.shift();
   assert.deepEqual(save.args, {
@@ -1460,6 +1737,12 @@ test("nested draft previews inert source and keyboard Save stays bound to its ex
   assert.equal(returned.props.value, leftValue);
   assert.deepEqual([returned.selectionStart, returned.selectionEnd, returned.selectionDirection, returned.scrollTop],
     [2, 3, "backward", 42]);
+  ui.button("Undo").props.onClick();
+  await nextTick();
+  assert.equal(returned.value, "# Before\n\tKeep  ");
+  ui.button("Redo").props.onClick();
+  await nextTick();
+  assert.equal(returned.value, leftValue);
   const savingLeft = ui.button("Save").props.onClick();
   const leftSave = ui.calls.shift();
   assert.deepEqual(leftSave.args, {
@@ -1535,6 +1818,52 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
     [2, 4, "backward", 27]);
   assert.equal(ui.calls.length, 0, "selecting a bound tab reuses its surface and revision");
 
+  const aOriginal = first.value;
+  first.setSelectionRange(6, 6, "none");
+  editInput(first, "insertText", "# Same!? 🧭\n\tKeep  ", 8);
+  const aTyped = first.value;
+  first.setSelectionRange(2, 6, "forward");
+  assert.equal(editorKey(first, "b", "KeyB"), true);
+  const aFormatted = first.value;
+  second.focus();
+  assert.equal(editorKey(second, "(", "Digit9", { shiftKey: true }), true);
+  first.focus();
+  await nextTick();
+  const bFormatted = "- [ ] # Same 🧭\n\tKeep  ";
+  assert.equal(second.value, bFormatted);
+
+  for (const isTrusted of [false, true]) {
+    const stale = historyInput(second, "historyUndo", { isTrusted });
+    assert.equal(stale.defaultPrevented, true);
+    const pending = historyInput(second, "historyUndo", { isTrusted, cancelable: false });
+    second.value = "native sibling mutation";
+    second.props.onInput(pending);
+    assert.equal(second.value, bFormatted);
+    assert.equal(first.value, aFormatted);
+    assert.equal(ui.focused, first);
+  }
+  const synthetic = historyInput(first, "historyUndo", { isTrusted: false });
+  assert.equal(synthetic.defaultPrevented, true);
+  first.value = "unpaired native mutation";
+  first.props.onInput({ target: first, inputType: "historyUndo", isTrusted: true });
+  assert.equal(first.value, aFormatted);
+  assert.equal(editorKey(first, "z", "KeyZ"), true);
+  assert.equal(first.value, aTyped);
+  assert.equal(editorKey(first, "z", "KeyZ"), true);
+  assert.equal(first.value, aOriginal);
+  for (const expected of [aTyped, aFormatted]) {
+    assert.equal(editorKey(first, "Z", "KeyZ", { shiftKey: true }), true);
+    assert.equal(first.value, expected);
+    assert.equal(second.value, bFormatted);
+  }
+  assert.equal(ui.calls.length, 0, "keyboard replay never saves");
+  assert.equal(editorKey(first, "z", "KeyZ"), true);
+  assert.equal(editorKey(first, "z", "KeyZ"), true);
+  await nextTick();
+  const retiredShortcut = second.parent.parent.parent.props.onKeydown;
+  const retiredSave = control(beside, "Save").props.onClick;
+  second.setSelectionRange(2, 4, "backward");
+
   first.props.onInput({ target: { value: "# 観測 🧭\n\tKeep  " } });
   await ui.dispatch("keydown", { key: "s", metaKey: true, preventDefault() {} });
   const save = ui.calls.shift();
@@ -1547,7 +1876,7 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   second.props.onCompositionstart();
   const bDraft = "# 左 e\u0301\n\tKeep  ";
   second.props.onInput({ target: { value: bDraft } });
-  await ui.dispatch("keydown", { key: "s", ctrlKey: true });
+  await ui.dispatch("keydown", { key: "s", ...macKeys });
   assert.equal(ui.calls.length, 0);
   disk.set(save.args.path, save.args.source);
   save.resolve({ ...save.args, outcome: "committed" });
@@ -1568,7 +1897,8 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   assert.deepEqual([second.selectionStart, second.selectionEnd, second.selectionDirection, second.scrollTop],
     [2, 4, "backward", 27]);
   assert.equal(control(beside, "Save").props.disabled, true, "A's completion leaves B composing");
-  second.props.onCompositionend({ target: { value: bDraft } });
+  second.props.onCompositionend({ target: { value: bDraft + "途中" } });
+  second.props.onInput({ target: { value: bDraft }, inputType: "insertFromComposition" });
   await nextTick();
   assert.equal(ui.protectClose(), true);
   assert.equal(ui.button("Open Notebook").props.disabled, true);
@@ -1585,10 +1915,31 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
     [2, 4, "backward", 27]);
   assert.equal(ui.calls.length, 0, "reopening the split does not replace B's draft revision");
 
+  const reopenedBeside = ui.nodes().find(node => node.props.class === "beside-note");
+  retiredShortcut({
+    key: "b", code: "KeyB", target: second, metaKey: true, ctrlKey: false, shiftKey: false,
+    preventDefault() {},
+  });
+  second.props.onInput({ target: { value: "retired field" } });
+  const retiredSaveResult = retiredSave();
+  assert.equal(ui.calls.length, 0);
+  await retiredSaveResult;
+  control(reopenedBeside, "Undo").props.onClick();
+  await nextTick();
+  assert.equal(restored.value, bFormatted, "one undo removes the whole composition after remount");
+  control(reopenedBeside, "Undo").props.onClick();
+  await nextTick();
+  assert.equal(restored.value, "# Same 🧭\n\tKeep  ");
+  assert.equal(control(reopenedBeside, "Undo").props.disabled, true);
+  control(reopenedBeside, "Redo").props.onClick();
+  control(reopenedBeside, "Redo").props.onClick();
+  await nextTick();
+  assert.equal(restored.value, bDraft);
+
   await selectTab(b);
   assert.ok(ui.focused === restored);
   let prevented = false;
-  await ui.dispatch("keydown", { key: "s", ctrlKey: true, preventDefault() { prevented = true; } });
+  await ui.dispatch("keydown", { key: "s", ...macKeys, preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
   const saveB = ui.calls.shift();
   assert.deepEqual(saveB.args, { session: "1", path: b, revision: "b", source: "\uFEFF# 左 e\u0301\r\n\tKeep  " });
