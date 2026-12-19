@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import NoteReader from "./NoteReader.vue";
+import SketchPad from "./SketchPad.vue";
+import { useEditorSketch } from "./useEditorSketch";
+import type { SketchNotice } from "./sketch-reference";
 import {
   appendTransaction, applyCommand, markdownCommands, replay, transaction,
   type EditorBinding, type EditorSelection, type EditorState, type MarkdownCommand, type TextTransaction,
@@ -15,6 +18,8 @@ const props = defineProps<{
   saving: boolean;
   recovering: boolean;
   dirty: boolean;
+  reportSketch: (notice: SketchNotice, notebookLabel: string) => void;
+  notebookLabel: string;
 }>();
 const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
@@ -35,6 +40,30 @@ const menuHistory = computed(() => {
   };
 });
 defineExpose({ field, menuHistory, moveMenuHistory });
+
+const notebookLabel = props.notebookLabel;
+const sketch = useEditorSketch(binding, field,
+  () => binding === props.binding && binding.writable() && !binding.composing && !props.draft.result,
+  snapshot, (before, after) => {
+    breakInputRun();
+    record(before, after);
+    restore(after, true);
+  }, notice => props.reportSketch(notice, notebookLabel));
+const { panel: sketchPanel, toggle: sketchToggle } = sketch;
+
+function keepSketchFocus(event: MouseEvent) {
+  const target = event.target as HTMLElement;
+  if (event.button === 0 && target.closest("button") &&
+      sketchPanel.value?.contains(target.ownerDocument.activeElement)) event.preventDefault();
+}
+
+function escapeSketch(event: KeyboardEvent) {
+  if (!event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    sketch.cancel();
+  }
+}
+
 
 let paletteEntry: EditorState | undefined;
 let beforeInput: EditorSelection | undefined;
@@ -380,6 +409,9 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
         :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
         @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
+      <button ref="sketchToggle" class="control" type="button"
+        :disabled="commandsBlocked || !binding.sketchTarget" :aria-disabled="!!sketch.edit.value"
+        :aria-expanded="!!sketch.edit.value" @mousedown="keepFieldFocus" @click="sketch.open">Insert Sketch</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
         :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
@@ -394,6 +426,16 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         {{ command.label }} <kbd aria-hidden="true">{{ commandShortcut(command, false) }}</kbd>
       </button>
     </div>
+    <section v-if="sketch.edit.value" ref="sketchPanel" class="sketch-panel"
+      tabindex="-1" aria-label="Sketch editor" @focusout="sketch.leavePanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
+      <SketchPad v-if="sketch.strokes.value" :strokes="sketch.strokes.value"
+        :blocked="sketch.stale.value || sketch.publishing.value" @publish="sketch.publish" />
+      <button class="control" type="button" @click="sketch.cancel">
+        {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}
+      </button>
+      <p v-if="sketch.stale.value" role="status">The original source anchor changed. Reopen the sketch to continue.</p>
+      <p v-else-if="sketch.status.value" role="status">{{ sketch.status.value }}</p>
+    </section>
     <div class="edit-split">
       <div class="edit-source">
         <label :for="id">Markdown source</label>
@@ -401,7 +443,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
           :readonly="saving || recovering || draft.result === 'comparison'" spellcheck="false" autocapitalize="off" autocomplete="off"
           @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
           @compositionend="endComposition" @focus="focusField" @blur="blurField"
-          @pointerdown="breakInputRun" />
+          @pointerdown="breakInputRun" @select="sketch.checkAnchor" @selectionchange="sketch.checkAnchor" />
       </div>
       <section class="side-preview" aria-label="Live preview">
         <h3>Live preview</h3>

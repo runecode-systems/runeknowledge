@@ -39,7 +39,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
   const menuStates = [];
   let deliverMenu;
   const listeners = new Map();
-  const document = { documentElement: {}, get activeElement() { return focused; } };
+  const document = { documentElement: {}, hasFocus: () => true, get activeElement() { return focused; } };
   let viewport = 1040;
   let focused;
   function* descendants(node) {
@@ -54,6 +54,10 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
       tag, text, children: [], props: {},
       ownerDocument: document,
       get clientWidth() { return viewport; },
+      get isConnected() {
+        for (let target = this; target; target = target.parent) if (target === root) return true;
+        return false;
+      },
       showModal() { this.open = true; },
       close() { this.open = false; },
       setPointerCapture(id) { captured = id; },
@@ -61,7 +65,12 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
       releasePointerCapture() { captured = undefined; },
       focus() {
         const previous = focused;
-        if (previous !== this) previous?.props.onBlur?.();
+        if (previous !== this) {
+          previous?.props.onBlur?.();
+          for (let target = previous; target; target = target.parent) {
+            target.props?.onFocusout?.({ target: previous, currentTarget: target, relatedTarget: this });
+          }
+        }
         focused = this;
         if (previous !== this) this.props.onFocus?.();
         let stopped = false;

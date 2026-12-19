@@ -10,6 +10,7 @@ mod macos_history_menu;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 mod notebook;
+mod sketch_commands;
 
 use local_fs::LocalFs;
 use notebook::{
@@ -241,6 +242,8 @@ fn main() {
             cancel_new_note,
             create_new_note,
             draft_commands::update_draft,
+            sketch_commands::publish_sketch,
+            sketch_commands::read_sketch,
             #[cfg(target_os = "macos")]
             macos_history_menu::set_markdown_history_menu
         ])

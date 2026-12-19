@@ -10,6 +10,8 @@ fn main() {
         "cancel_new_note",
         "create_new_note",
         "update_draft",
+        "publish_sketch",
+        "read_sketch",
         "set_markdown_history_menu",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))

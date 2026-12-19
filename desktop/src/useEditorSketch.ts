@@ -1,0 +1,163 @@
+import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import type { Ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { splitsSurrogate, type EditorBinding, type EditorState } from "./markdown-edit";
+import { decode, encode, type Stroke } from "./sketch-ink";
+import { isSketchAsset, sketchAt, sketchReference, type SketchNotice, type SketchTarget } from "./sketch-reference";
+
+interface SketchEdit {
+  input: HTMLTextAreaElement;
+  target: SketchTarget;
+  before: EditorState;
+  reference: ReturnType<typeof sketchAt>;
+}
+
+export function useEditorSketch(
+  binding: EditorBinding,
+  field: Ref<HTMLTextAreaElement | null>,
+  writable: () => boolean,
+  snapshot: () => EditorState,
+  apply: (before: EditorState, after: EditorState) => void,
+  report: (notice: SketchNotice) => void,
+) {
+  const edit = shallowRef<SketchEdit>();
+  const strokes = shallowRef<readonly Stroke[]>();
+  const panel = ref<HTMLElement | null>(null);
+  const toggle = ref<HTMLButtonElement | null>(null);
+  const publishing = ref(false);
+  const stale = ref(false);
+  const status = ref("");
+
+  function matches(origin: SketchEdit) {
+    const { input, target, before } = origin;
+    if (field.value !== input || !input.isConnected || binding.sketchTarget !== target || !writable()
+      || input.value !== before.text || binding.text !== before.text) return false;
+    const { start, end, direction } = snapshot().selection;
+    return start === before.selection.start && end === before.selection.end
+      && direction === before.selection.direction;
+  }
+
+  function focused(origin: SketchEdit) {
+    const document = origin.input.ownerDocument;
+    return document.hasFocus() && !!panel.value?.contains(document.activeElement);
+  }
+
+  function checkAnchor() {
+    if (edit.value && !matches(edit.value)) stale.value = true;
+  }
+
+  watch(() => [binding.sketchTarget, binding.text, writable(), binding.history.undo, binding.history.redo],
+    checkAnchor, { flush: "sync" });
+
+  function close() {
+    edit.value = undefined;
+    strokes.value = undefined;
+    publishing.value = false;
+    status.value = "";
+  }
+  onBeforeUnmount(close);
+
+  async function open() {
+    const input = field.value;
+    const target = binding.sketchTarget;
+    if (edit.value || !input || !target || !writable() || input.value !== binding.text) return;
+    const before = snapshot();
+    const { start, end } = before.selection;
+    if (splitsSurrogate(before.text, start) || splitsSurrogate(before.text, end)) return;
+    if (input.ownerDocument.activeElement !== input) toggle.value?.focus({ preventScroll: true });
+    const active = input.ownerDocument.activeElement;
+    if (active !== input && active !== toggle.value) return;
+
+    const reference = sketchAt(before.text, before.selection);
+    const origin = { input, target, before, reference };
+    edit.value = origin;
+    stale.value = false;
+    strokes.value = reference ? undefined : [];
+    status.value = reference ? "Reading sketch…" : "";
+    await nextTick();
+    if (edit.value !== origin) return;
+    if (stale.value || !matches(origin) || input.ownerDocument.activeElement !== active) {
+      close();
+      return;
+    }
+    panel.value?.focus({ preventScroll: true });
+    if (!reference || !focused(origin)) return;
+
+    try {
+      const { session, path, revision } = target;
+      const result = await invoke<{ svg: string }>("read_sketch", { session, path, revision, asset: reference.asset });
+      if (edit.value !== origin || stale.value || !matches(origin)) return;
+      strokes.value = decode(result?.svg);
+      status.value = "";
+    } catch (error) {
+      if (edit.value === origin) {
+        status.value = error === "sketch_not_linked"
+          ? "Save the note before reopening this sketch."
+          : "Could not open this sketch for the current note revision.";
+      }
+    }
+  }
+
+  function cancel() {
+    const origin = edit.value;
+    if (origin && !stale.value && matches(origin) && focused(origin)) {
+      origin.input.focus({ preventScroll: true });
+    }
+    close();
+  }
+
+  function leavePanel(event: FocusEvent) {
+    if (publishing.value && !panel.value?.contains(event.relatedTarget as Node | null)) {
+      stale.value = true;
+    }
+  }
+
+  async function publish(ink: readonly Stroke[]) {
+    const origin = edit.value;
+    if (!origin || !strokes.value || publishing.value || stale.value || !matches(origin) || !focused(origin)) return;
+    publishing.value = true;
+    status.value = "Publishing sketch…";
+
+    let reference: string;
+    try {
+      const { session, path, revision } = origin.target;
+      const result = await invoke<{ asset: string }>("publish_sketch", {
+        session, path, revision, svg: encode(ink),
+      });
+      if (!isSketchAsset(result?.asset) || result.asset === origin.reference?.asset) {
+        throw new Error("Unexpected sketch asset");
+      }
+      reference = sketchReference(result.asset);
+    } catch {
+      if (edit.value === origin) {
+        publishing.value = false;
+        status.value = "Could not confirm sketch publication.";
+      }
+      return;
+    }
+
+    // Flush pending pane changes before checking the actual rendered textarea and focus.
+    await nextTick();
+    if (edit.value !== origin || stale.value || !matches(origin) || !focused(origin)) {
+      report({ path: origin.target.path, reference });
+      if (edit.value === origin) {
+        publishing.value = false;
+        status.value = "";
+        stale.value = true;
+      }
+      return;
+    }
+    const { before } = origin;
+    const from = origin.reference?.from ?? before.selection.start;
+    const to = origin.reference?.to ?? before.selection.end;
+    const cursor = from + reference.length;
+    const scroll = origin.input.scrollTop;
+    close();
+    apply(before, {
+      text: before.text.slice(0, from) + reference + before.text.slice(to),
+      selection: { ...before.selection, start: cursor, end: cursor, direction: "none", scroll },
+    });
+  }
+
+  return { edit, strokes, panel, toggle, publishing, stale, status, open, cancel, publish, checkAnchor, leavePanel };
+}

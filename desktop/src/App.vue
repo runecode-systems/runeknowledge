@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import DraftRecovery from "./DraftRecovery.vue";
 import DraftEditor from "./DraftEditor.vue";
+import type { SketchNotice } from "./sketch-reference";
 import NoteReader from "./NoteReader.vue";
 import NoteHeading from "./NoteHeading.vue";
 import NoteActions from "./NoteActions.vue";
@@ -22,6 +23,11 @@ const notebook = shallowRef<Notebook | null>(null);
 const tabs = ref<string[]>([]);
 const besidePath = ref<string | null>(null);
 const focusedPane = ref<"primary" | "beside" | null>("primary");
+const sketchNotices = ref<(SketchNotice & { notebookLabel: string })[]>([]);
+function reportSketch(notice: SketchNotice, notebookLabel: string) {
+  sketchNotices.value.push({ ...notice, notebookLabel });
+}
+
 const besideReading = ref(false);
 const besideError = ref(false);
 let besideRequest = 0;
@@ -645,6 +651,15 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || hasDrafts" :disabled="hasDrafts" @click="choose">Open Notebook</button>
   </header>
+  <section v-if="sketchNotices.length" class="sketch-notices" aria-label="Published sketch references"
+    @focusin="focusedPane = null">
+    <div v-for="(notice, index) in sketchNotices" :key="notice.reference + index">
+      <p role="status">Sketch published for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
+      <input type="text" readonly :value="notice.reference" :aria-label="'Sketch reference for ' + notice.path"
+        @focus="($event.target as HTMLInputElement).select()" />
+      <button class="control" type="button" @click="sketchNotices.splice(index, 1)">Dismiss</button>
+    </div>
+  </section>
   <main @focusin="focusedPane = null" :class="{ 'has-notebook': notebook, 'keyboard-focus': keyboardFocus }">
     <div v-if="!notebook" class="welcome">
       <h1>RuneKnowledge</h1>
@@ -697,7 +712,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
             <p v-if="activeDocument && checkpointStatus(activeDocument)" role="status">{{ checkpointStatus(activeDocument) }}</p>
             <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
-              ref="primaryEditor" id="source-draft" :binding="primaryBinding"
+              ref="primaryEditor" id="source-draft" :binding="primaryBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
               :draft="draft" :source="source" :external="external" :dirty="dirty"
               :saving="activeDocument.saving" :recovering="activeDocument.recovering" />
             <p v-else-if="reading" role="status">Reading note…</p>
@@ -757,7 +772,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             <p v-if="besideDocument?.status" role="status">{{ besideDocument.status }}</p>
             <p v-if="besideDocument && checkpointStatus(besideDocument)" role="status">{{ checkpointStatus(besideDocument) }}</p>
             <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
-              ref="besideEditor" id="beside-source-draft" :binding="besideBinding"
+              ref="besideEditor" id="beside-source-draft" :binding="besideBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
               :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
               :saving="besideDocument.saving" :recovering="besideDocument.recovering"
               :dirty="isDirty(besideDocument)" />

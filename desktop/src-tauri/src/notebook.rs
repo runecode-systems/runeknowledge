@@ -2,6 +2,7 @@ mod backlinks;
 mod drafts;
 pub(crate) mod new_note;
 mod search;
+mod sketch;
 
 pub(crate) use backlinks::BacklinkReply;
 use runeknowledge::EditableSource;

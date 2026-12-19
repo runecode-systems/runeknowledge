@@ -429,3 +429,29 @@ mark {
   gap: 0.5rem;
   justify-content: end;
 }
+
+.sketch-panel {
+  min-inline-size: 0;
+  max-inline-size: 42rem;
+}
+.sketch-panel fieldset {
+  min-inline-size: 0;
+}
+.sketch-surface {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 50vh;
+  background: #fff;
+  border: 1px solid currentColor;
+  touch-action: none;
+  user-select: none;
+}
+.sketch-notices {
+  max-block-size: 25vh;
+  overflow: auto;
+  padding: .5rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.sketch-notices input {
+  inline-size: min(36rem, 100%);
+}
