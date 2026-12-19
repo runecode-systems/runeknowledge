@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use gtk::{
     gdk::{self, AxisUse, DeviceToolType, EventType, InputSource, ModifierType},
-    glib::{Propagation, SignalHandlerId},
+    glib::{self, Propagation, SignalHandlerId},
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
@@ -81,22 +81,26 @@ struct Route {
 }
 
 impl Route {
-    fn send(&mut self, event: PenEvent) -> bool {
+    fn next_message(&mut self, event: PenEvent) -> Message {
         self.sequence += 1;
-        self.channel
-            .send(Message {
-                generation: self.generation,
-                sequence: self.sequence,
-                event,
-            })
-            .is_ok()
+        Message {
+            generation: self.generation,
+            sequence: self.sequence,
+            event,
+        }
+    }
+
+    fn send(&mut self, event: PenEvent) -> bool {
+        let message = self.next_message(event);
+        self.channel.send(message).is_ok()
     }
 
     fn disconnect(mut self, view: &WebView) {
-        self.send(PenEvent::Disarmed);
+        let message = self.next_message(PenEvent::Disarmed);
         for handler in self.handlers {
             view.disconnect(handler);
         }
+        defer_channel_close(self.channel, Some(message));
     }
 
     fn cancel_contact(&mut self) {
@@ -223,12 +227,24 @@ thread_local! {
     static ROUTE: RefCell<(u64, Option<Route>)> = const { RefCell::new((0, None)) };
 }
 
-fn disconnect(view: &WebView) {
-    ROUTE.with_borrow_mut(|(_, route)| {
-        if let Some(route) = route.take() {
-            route.disconnect(view);
+fn defer_channel_close(channel: Channel<Message>, message: Option<Message>) {
+    // GTK can emit focus-out and unmap while Wry is destroying its window
+    // under a mutable WindowsStore borrow. Both send and the last Channel drop
+    // evaluate JavaScript synchronously. Wait for GTK to return to its main loop.
+    // If the window is gone, Wry's original window/webview lookup skips eval.
+    glib::idle_add_once(move || {
+        if let Some(message) = message {
+            let _ = channel.send(message);
         }
+        drop(channel);
     });
+}
+
+fn disconnect(view: &WebView) {
+    let route = ROUTE.with_borrow_mut(|(_, slot)| slot.take());
+    if let Some(route) = route {
+        route.disconnect(view);
+    }
 }
 
 #[tauri::command]
@@ -248,75 +264,124 @@ pub(crate) fn set_sketch_pen(
     window
         .with_webview(move |platform| {
             let view = platform.inner();
-            ROUTE.with_borrow_mut(|(latest, slot)| {
+            let previous = ROUTE.with_borrow_mut(|(latest, slot)| {
                 if generation < *latest || (generation == *latest && bounds.is_some()) {
-                    return;
+                    return Err(());
                 }
                 *latest = generation;
-                let previous = slot.take();
-                let (Some(bounds), Some(channel)) = (bounds, channel) else {
-                    if let Some(previous) = previous {
-                        previous.disconnect(&view);
-                    }
-                    return;
-                };
-                let zoom = page_zoom(&view);
-                let mut route = Route {
-                    generation,
-                    sequence: 0,
-                    channel,
-                    bounds,
-                    zoom,
-                    widget_size: widget_size(&view),
-                    handlers: Vec::new(),
-                    contact: None,
-                };
-                if let Some(mut previous) = previous {
-                    // A geometry update cancels ink, but the same physical lift
-                    // still belongs to the old contact.
-                    route.contact = previous.contact.take().map(|mut contact| {
-                        contact.canceled = true;
-                        contact
-                    });
+                Ok(slot.take())
+            });
+            let Ok(previous) = previous else {
+                if let Some(channel) = channel {
+                    defer_channel_close(channel, None);
+                }
+                return;
+            };
+            let (Some(bounds), Some(channel)) = (bounds, channel) else {
+                if let Some(previous) = previous {
                     previous.disconnect(&view);
                 }
-                if !view.is_mapped() || !view.has_focus() || !zoom.is_finite() || zoom <= 0.0 {
-                    route.disconnect(&view);
-                    return;
-                }
-                route.handlers = vec![
-                    view.connect_event(|view, event| {
-                        if event.event_type() == EventType::GrabBroken {
-                            disconnect(view);
-                            return Propagation::Proceed;
-                        }
-                        ROUTE.with_borrow_mut(|(_, current)| {
-                            let Some(current) = current else {
-                                return Propagation::Proceed;
-                            };
-                            let geometry_current = page_zoom(view) == current.zoom
-                                && widget_size(view) == current.widget_size;
-                            if !geometry_current {
-                                current.cancel_contact();
-                                // Suppress only an owned contact until the renderer
-                                // supplies bounds for the new scale or size.
-                            }
-                            current.event(view, event, geometry_current)
-                        })
-                    }),
-                    view.connect_focus_out_event(|view, _| {
+                return;
+            };
+            let zoom = page_zoom(&view);
+            let mut route = Route {
+                generation,
+                sequence: 0,
+                channel,
+                bounds,
+                zoom,
+                widget_size: widget_size(&view),
+                handlers: Vec::new(),
+                contact: None,
+            };
+            if let Some(mut previous) = previous {
+                // A geometry update cancels ink, but the same physical lift
+                // still belongs to the old contact.
+                route.contact = previous.contact.take().map(|mut contact| {
+                    contact.canceled = true;
+                    contact
+                });
+                previous.disconnect(&view);
+            }
+            if !view.is_mapped() || !view.has_focus() || !zoom.is_finite() || zoom <= 0.0 {
+                route.disconnect(&view);
+                return;
+            }
+            route.handlers = vec![
+                view.connect_event(|view, event| {
+                    if event.event_type() == EventType::GrabBroken {
                         disconnect(view);
-                        Propagation::Proceed
-                    }),
-                    view.connect_grab_notify(|view, was_shadowed| {
-                        if !was_shadowed {
-                            disconnect(view);
+                        return Propagation::Proceed;
+                    }
+                    ROUTE.with_borrow_mut(|(_, current)| {
+                        let Some(current) = current else {
+                            return Propagation::Proceed;
+                        };
+                        let geometry_current = page_zoom(view) == current.zoom
+                            && widget_size(view) == current.widget_size;
+                        if !geometry_current {
+                            current.cancel_contact();
+                            // Suppress only an owned contact until the renderer
+                            // supplies bounds for the new scale or size.
                         }
-                    }),
-                    view.connect_unmap(disconnect),
-                ];
-                *slot = Some(route);
-            });
+                        current.event(view, event, geometry_current)
+                    })
+                }),
+                view.connect_focus_out_event(|view, _| {
+                    disconnect(view);
+                    Propagation::Proceed
+                }),
+                view.connect_grab_notify(|view, was_shadowed| {
+                    if !was_shadowed {
+                        disconnect(view);
+                    }
+                }),
+                view.connect_unmap(disconnect),
+            ];
+            ROUTE.with_borrow_mut(|(_, slot)| *slot = Some(route));
         })
         .map_err(|_| "pen_webview_unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn channel_close_sends_and_drops_only_after_returning_to_the_main_loop() {
+        struct DropProbe(Arc<Mutex<Vec<&'static str>>>);
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push("drop");
+            }
+        }
+
+        let context = glib::MainContext::default();
+        let _owner = context.acquire().unwrap();
+        for (message, expected) in [
+            (
+                Some(Message {
+                    generation: 1,
+                    sequence: 2,
+                    event: PenEvent::Disarmed,
+                }),
+                &["send", "drop"][..],
+            ),
+            (None, &["drop"][..]),
+        ] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let probe = DropProbe(Arc::clone(&events));
+            let channel = Channel::new(move |_| {
+                probe.0.lock().unwrap().push("send");
+                Ok(())
+            });
+            defer_channel_close(channel, message);
+            assert!(events.lock().unwrap().is_empty());
+
+            assert!(context.iteration(false));
+            assert_eq!(*events.lock().unwrap(), expected);
+        }
+    }
 }

@@ -526,6 +526,8 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   assert.equal(ui.calls.length, 0);
   await ui.dispatch("focus");
   const visible = arm();
+  // GTK can deliver a retired route's terminal message after focus has returned.
+  reselected.send("disarmed");
   svg.ownerDocument.hidden = true;
   await ui.dispatch("visibilitychange");
   disarm(visible.generation);
