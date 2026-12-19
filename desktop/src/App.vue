@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import DraftEditor from "./DraftEditor.vue";
 import NoteReader from "./NoteReader.vue";
+import NoteHeading from "./NoteHeading.vue";
+import NoteActions from "./NoteActions.vue";
 import NotebookSearch from "./NotebookSearch.vue";
 import { useNotebookSearch } from "./useNotebookSearch";
 import NotebookSidebar from "./NotebookSidebar.vue";
@@ -83,7 +85,9 @@ const sidebar = ref<InstanceType<typeof NotebookSidebar> | null>(null);
 const reader = ref<HTMLElement | null>(null);
 const folderPath = ref<string | null>(null);
 const folders = computed(() => notebookFolders(notebook.value?.paths ?? []));
-const breadcrumbs = computed(() => selectedPath.value?.split("/") ?? []);
+const splitUnavailable = computed(() => choosing.value || composing.value || invalidated.value
+  || openingSource.value || resultsVisible.value || reading.value || besidePath.value !== null || (!note.value && !draft.value)
+  || (notebook.value?.paths.length ?? 0) < 2);
 
 const keyboardFocus = ref(false);
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
@@ -169,12 +173,20 @@ function editorInFocus(doc: EditorDocument) {
     || (focusedPane.value === "beside" && besideDocument.value === doc);
 }
 
-// The beside pane holds an existing tab while Notebook navigation keeps its
+// The beside pane holds a listed note while Notebook navigation keeps its
 // own selection. A tab already bound here is focused instead of opened twice.
+function splitWith(path: string, current: string, listing: readonly string[]) {
+  if (!splitUnavailable.value && selectedPath.value === current && notebook.value?.paths === listing) {
+    return openBeside(path);
+  }
+}
+
 async function openBeside(path: string) {
-  const session = notebook.value?.session;
-  if (session === undefined || choosing.value || invalidated.value || path === selectedPath.value || openingSource.value
+  const origin = notebook.value;
+  if (!origin || !origin.paths.includes(path) || choosing.value || invalidated.value
+    || path === selectedPath.value || openingSource.value
     || (besidePath.value !== null && besidePath.value !== path) || besideReading.value) return;
+  const session = origin.session;
   const doc = documentFor(path);
   const request = ++besideRequest;
   const isCurrent = () => request === besideRequest && notebook.value?.session === session
@@ -202,6 +214,7 @@ async function openBeside(path: string) {
     if (!isCurrent()) return;
     if (result.session !== session || result.path !== path) throw new Error("Unexpected note");
     doc.note = result;
+    rememberTab(path);
   } catch (error) {
     if (!isCurrent()) return;
     if (error === "notebook_changed" || error === "inactive_session") await invalidateNotebook();
@@ -610,24 +623,19 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </nav>
           <p v-if="closeBlocked" role="status">{{ closeHint(focusedPane === 'beside' ? besideDocument : activeDocument) }}</p>
           <div :class="{ 'note-split': besidePath !== null }">
-          <div class="active-note" @focusin.stop="focusedPane = 'primary'">
+          <div class="active-note" :role="besidePath !== null && selectedPath !== null ? 'region' : undefined"
+            :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'">
           <NotebookSearch ref="searchView" :state="searchState" :navigation-blocked="navigationBlocked" />
           <template v-if="!resultsVisible">
-            <template v-if="selectedPath !== null">
-              <ol class="breadcrumbs" aria-label="Containing folders" role="list">
-                <li class="path-label"><bdi>{{ notebook.label }}</bdi></li>
-                <li v-for="(part, index) in breadcrumbs.slice(0, -1)" :key="index" class="path-label">
-                  <span aria-hidden="true">/</span> <bdi>{{ part }}</bdi>
-                </li>
-              </ol>
-              <h2 class="note-title path-label"><bdi>{{ breadcrumbs.at(-1) }}</bdi></h2>
-            </template>
+            <NoteHeading v-if="selectedPath !== null" :path="selectedPath" :notebook-label="notebook.label">
+              <NoteActions v-if="note || draft" :key="selectedPath" :path="selectedPath" :paths="notebook.paths"
+                :disabled="splitUnavailable" :split="splitWith" />
+            </NoteHeading>
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
             <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
               ref="primaryEditor" id="source-draft" :binding="primaryBinding"
               :draft="draft" :source="source" :external="external" :dirty="dirty"
-              :saving="activeDocument.saving" :recovering="activeDocument.recovering"
-              @keyboard="keyboardFocus = true" />
+              :saving="activeDocument.saving" :recovering="activeDocument.recovering" />
             <p v-else-if="reading" role="status">Reading note…</p>
             <div v-else-if="noteError" role="alert">
               <p>{{ noteError }} You can retry or reopen the Notebook.</p>
@@ -672,8 +680,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </template>
           </div>
           <section v-if="besidePath !== null" :key="besidePath" ref="besidePane"
-            class="beside-note" tabindex="0" aria-labelledby="beside-title" @focusin.stop="focusedPane = 'beside'">
-            <h2 id="beside-title" class="path-label"><bdi>{{ besidePath }}</bdi></h2>
+            class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'">
+            <NoteHeading :path="besidePath" :notebook-label="notebook.label" />
             <div class="modes">
               <button type="button" class="control" :disabled="besideDocument?.composing" @click="closeSplit()">Close split</button>
               <button v-if="canEditBeside && !besideDocument?.draft" type="button" class="control"
@@ -684,7 +692,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               ref="besideEditor" id="beside-source-draft" :binding="besideBinding"
               :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
               :saving="besideDocument.saving" :recovering="besideDocument.recovering"
-              :dirty="isDirty(besideDocument)" @keyboard="keyboardFocus = true" />
+              :dirty="isDirty(besideDocument)" />
             <p v-else-if="besideReading" role="status">Reading note…</p>
             <div v-else-if="besideError" role="alert">
               <p>Could not read this note.</p>

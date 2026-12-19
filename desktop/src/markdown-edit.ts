@@ -33,6 +33,24 @@ function splitsSurrogate(text: string, offset: number) {
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
+function selectedStrong(text: string, start: number, end: number) {
+  if (start === end) return;
+  const lineStart = start ? text.lastIndexOf("\n", start - 1) + 1 : 0;
+  const newline = text.indexOf("\n", end);
+  const line = text.slice(lineStart, newline < 0 ? text.length : newline);
+  // Do not remove delimiter text within code spans or across competing runs.
+  if (line.includes("`")) return;
+  for (const match of line.matchAll(/(^|[^\\*])(\*\*(?!\*)([^\s*](?:[^*\r\n]*?[^\s*])?)\*\*(?!\*))/g)) {
+    const from = lineStart + match.index + match[1]!.length;
+    const to = from + match[2]!.length;
+    const body = match[3]!;
+    if (body.endsWith("\\")) continue;
+    if ((start === from && end === to) || (start === from + 2 && end === to - 2)) {
+      return { from, to, body };
+    }
+  }
+}
+
 export function applyCommand(command: MarkdownCommand, state: EditorState): EditorState {
   const { text, selection } = state;
   const { start, end } = selection;
@@ -47,7 +65,11 @@ export function applyCommand(command: MarkdownCommand, state: EditorState): Edit
   }
 
   const selected = text.slice(start, end);
-  if (command === "bold") return replace(start, end, `**${selected}**`, start + 2, end + 2);
+  if (command === "bold") {
+    const strong = selectedStrong(text, start, end);
+    if (strong) return replace(strong.from, strong.to, strong.body, strong.from, strong.to - 4);
+    return replace(start, end, `**${selected}**`, start + 2, end + 2);
+  }
   if (command === "link") {
     const label = selected.replace(/[\\[\]]/g, "\\$&");
     return replace(start, end, `[${label}]()`, selected ? start + label.length + 3 : start + 1);

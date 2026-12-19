@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { h, ref } from "vue";
+import MarkedText from "./MarkedText";
+import type { SearchHit } from "./notebook";
 import type { useNotebookSearch } from "./useNotebookSearch";
+
+function ResultPath({ path, phrase, kind }: { path: string; phrase: string; kind: SearchHit["kind"] }) {
+  const parts = path.split("/");
+  return parts.flatMap((part, index) => {
+    const matchField = index === parts.length - 1 ? "filename" : "folder";
+    return [index ? "/" : "", kind === matchField ? h(MarkedText, { text: part, phrase }) : part];
+  });
+}
 
 const props = defineProps<{
   state: ReturnType<typeof useNotebookSearch>;
@@ -45,10 +55,10 @@ defineExpose({ focusSelectedResult });
         ? 'No matches could be shown.' : 'No matches in this Notebook.' }}</p>
       <ol v-else ref="resultsList" class="search-results" aria-label="Notebook search matches">
         <li v-for="(hit, ordinal) in results.hits" :key="ordinal">
-          <p class="path-label"><bdi>{{ hit.path }}</bdi> ·
+          <p class="path-label"><bdi><ResultPath :path="hit.path" :phrase="results.phrase" :kind="hit.kind" /></bdi> ·
             {{ hit.kind === 'body' ? 'Line ' + hit.line : hit.kind === 'filename' ? 'Filename match' : 'Folder match' }}
           </p>
-          <p v-if="hit.kind === 'body'" class="search-excerpt" dir="auto">{{ hit.excerpt }}</p>
+          <p v-if="hit.kind === 'body'" class="search-excerpt" dir="auto"><MarkedText :text="hit.excerpt" :phrase="results.phrase" /></p>
           <button class="control" type="button" :aria-current="selectedResult === ordinal ? 'true' : undefined"
             :aria-label="hit.kind === 'body' ? `Show source: ${hit.path}, line ${hit.line}` : `Open note: ${hit.path}`"
             :disabled="navigationBlocked" @click="openSource(ordinal)">{{ hit.kind === 'body' ? 'Show source' : 'Open note' }}</button>

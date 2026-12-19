@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { renderedText, mount, selection, editableNote, macKeys, editorKey, historyInput, editInput } from "./renderer-harness.mjs";
+import { renderedText, mount, selection, editableNote, macKeys, linuxKeys, editorKey, historyInput, editInput } from "./renderer-harness.mjs";
 
 test("nested draft previews inert source and keyboard Save stays bound to its exact tab", async t => {
   const ui = mount();
@@ -407,4 +407,128 @@ test("invalidating a background save preserves both drafts until each is discard
   await nextTick();
   assert.ok(ui.nodes().some(node => node.text === "Notebook unavailable"));
   assert.equal(ui.protectClose(), false);
+});
+
+test("Split picker filters listed paths, selects an unopened duplicate, and routes Fedora history to either pane", async t => {
+  const ui = mount("Linux x86_64");
+  t.after(() => ui.unmount());
+  const other = "Deep /A.md";
+  const primary = await editableNote(ui, "left", other);
+  const trigger = ui.button("Actions for A.md");
+  async function showPicker() {
+    trigger.focus();
+    await trigger.props.onClick();
+    const split = ui.button("Split");
+    assert.equal(ui.focused, split);
+    await split.props.onClick();
+    const input = ui.nodes().find(node => node.props.id === "split-note-filter");
+    assert.equal(ui.focused, input);
+    return input;
+  }
+
+  const input = await showPicker();
+  assert.ok(ui.nodes().every(node => node.props["aria-label"] !== "Split with A.md"));
+  input.props.onInput({ target: { value: "no matches" } });
+  await nextTick();
+  assert.ok(ui.nodes().some(node => node.text === "No matching notes."));
+  assert.equal(ui.calls.length, 0);
+  input.parent.parent.props.onKeydown({ key: "Escape", preventDefault() {} });
+  await nextTick();
+  assert.equal(ui.focused, trigger);
+  assert.equal(trigger.props["aria-expanded"], false);
+
+  const filter = await showPicker();
+  filter.props.onInput({ target: { value: "dEEP /a" } });
+  await nextTick();
+  const split = ui.button("Split with " + other).props.onClick();
+  const read = ui.calls.shift();
+  assert.equal(read.command, "read_note");
+  assert.equal(read.args.path, other);
+  await nextTick();
+  assert.equal(ui.focused.props["aria-label"], other);
+  read.resolve({ session: "1", path: other, revision: "second", content: "right" });
+  await split;
+  assert.ok(ui.button("Switch to " + other));
+  const beside = ui.nodes().find(node => node.props.class === "beside-note");
+  assert.ok(beside.children.some(node => node.props.class === "breadcrumbs" && renderedText(node).includes("Deep ")));
+  await ui.button("Edit Source").props.onClick();
+  const second = ui.nodes().find(node => node.props.id === "beside-source-draft");
+  for (const [field, text] of [[primary, "left"], [second, "right"]]) {
+    field.focus();
+    field.setSelectionRange(0, text.length, "backward");
+    assert.equal(editorKey(field, "b", "KeyB", linuxKeys), true);
+  }
+  for (const [field, sibling, text, siblingText] of [
+    [primary, second, "left", "**right**"], [second, primary, "right", "**left**"],
+  ]) {
+    field.focus();
+    assert.equal(editorKey(field, "z", "KeyZ", linuxKeys), true);
+    assert.equal(field.value, text);
+    assert.equal(sibling.value, siblingText);
+    assert.equal(editorKey(field, "Z", "KeyZ", { ...linuxKeys, shiftKey: true }), true);
+    assert.equal(field.value, "**" + text + "**");
+    assert.equal(sibling.value, siblingText);
+  }
+  assert.equal(ui.calls.length, 0);
+});
+
+test("Split picker prioritizes an exact root path after 50 substring matches", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const nested = Array.from({ length: 50 }, (_, index) => `A${String(index).padStart(2, "0")}/Shared.md`);
+  const root = "Shared.md";
+  const current = "Current.md";
+  const choosing = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", [...nested, current, root]));
+  await choosing;
+  const opening = ui.button(current).props.onClick();
+  ui.calls.shift().resolve({ session: "1", path: current, content: "current" });
+  await opening;
+  await ui.button("Actions for " + current).props.onClick();
+  await ui.button("Split").props.onClick();
+  const input = ui.nodes().find(node => node.props.id === "split-note-filter");
+  input.props.onInput({ target: { value: root } });
+  await nextTick();
+  const results = ui.nodes().filter(node => node.props["aria-label"]?.startsWith("Split with "));
+  assert.deepEqual(results.map(node => node.props["aria-label"]),
+    [root, ...nested.slice(0, 49)].map(path => "Split with " + path));
+  assert.ok(ui.nodes().some(node => node.text === "Showing the first 50 notes. Refine your search for more."));
+
+  const splitting = results[0].props.onClick();
+  const read = ui.calls.shift();
+  assert.equal(read.command, "read_note");
+  assert.equal(read.args.path, root);
+  read.resolve({ session: "1", path: root, content: "root" });
+  await splitting;
+  assert.ok(ui.button("Switch to " + root));
+});
+
+test("closing a new Split read and replacing the Notebook retires old picker actions and replies", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const choosing = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("old", ["A.md", "B.md"]));
+  await choosing;
+  const opening = ui.button("A.md").props.onClick();
+  ui.calls.shift().resolve({ session: "old", path: "A.md", content: "original" });
+  await opening;
+  await ui.button("Actions for A.md").props.onClick();
+  await ui.button("Split").props.onClick();
+  const oldAction = ui.button("Split with B.md").props.onClick;
+  const splitting = oldAction();
+  const read = ui.calls.shift();
+  await nextTick();
+  await ui.button("Close split").props.onClick();
+
+  const replacing = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("new", ["A.md", "B.md"]));
+  await replacing;
+  const current = ui.button("A.md").props.onClick();
+  ui.calls.shift().resolve({ session: "new", path: "A.md", content: "current" });
+  await current;
+  await oldAction();
+  read.resolve({ session: "old", path: "B.md", content: "late" });
+  await splitting;
+  assert.equal(ui.calls.length, 0);
+  assert.ok(ui.nodes().every(node => node.props.class !== "beside-note" && node.text !== "late"));
 });

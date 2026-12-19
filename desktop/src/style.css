@@ -313,6 +313,8 @@ mark {
   text-underline-offset: .14em;
 }
 
+:where(.search-results) mark { text-decoration-color: var(--border); }
+
 @media (forced-colors: active) {
   mark { background: Highlight; color: HighlightText; text-decoration-color: HighlightText; forced-color-adjust: none; }
 }
@@ -333,7 +335,6 @@ mark {
 .side-preview h3 { margin-block-start: 0; }
 .reading-column, .active-note, .beside-note { container-type: inline-size; }
 .beside-note { min-width: 0; overflow-wrap: anywhere; }
-.beside-note > h2 { margin-block-start: 0; }
 @container (max-width: 40rem) {
   .edit-split, .note-split { grid-template-columns: minmax(0, 1fr); }
 }
@@ -352,3 +353,44 @@ mark {
   margin-inline-start: .25rem;
   color: var(--text-muted);
 }
+
+/* The palette announces its first command on entry. Tab restores the ring. */
+.keyboard-focus .palette-entry button:focus { outline: none; }
+
+.note-split > :is(.active-note, .beside-note) {
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+  padding: .85rem;
+}
+
+.note-split > .beside-note { background: var(--surface-inset); }
+.keyboard-focus .beside-note:focus { outline-offset: -4px; }
+
+.note-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: .45rem;
+}
+
+.note-actions { flex: 0 1 auto; min-inline-size: 0; }
+.note-actions-panel {
+  margin-block-start: .4rem;
+  padding: .6rem;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  background: var(--surface-inset);
+}
+
+.note-actions-panel label { display: block; }
+.note-actions-panel input { max-inline-size: 100%; }
+.split-note-results {
+  max-block-size: 16rem;
+  overflow: auto;
+  list-style: none;
+  padding: .3rem;
+  margin-block: .4rem 0;
+}
+
+.split-note-results button { text-align: start; }

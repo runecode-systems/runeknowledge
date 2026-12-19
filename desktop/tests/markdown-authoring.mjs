@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { nextTick } from "vue";
-import { mount, selection, editableNote, macKeys, linuxKeys, editorKey, historyInput, editInput } from "./renderer-harness.mjs";
+import { mount, selection, renderedText, editableNote, macKeys, linuxKeys, editorKey, historyInput, editInput } from "./renderer-harness.mjs";
 
 test("platform shortcuts respect the native modifier and handled events", async () => {
   for (const [platform, expected, rejected, label] of [
@@ -118,7 +119,15 @@ test("palette keyboard focus, selection, native history events and redo branchin
   await nextTick();
   assert.equal(commands.props["aria-expanded"], true);
   assert.match(ui.focused.props["aria-keyshortcuts"], /Meta\+1/);
-  assert.match(ui.nodes().find(node => node.tag === "main").props.class, /keyboard-focus/);
+  const main = ui.nodes().find(node => node.tag === "main");
+  const palette = ui.focused.parent;
+  assert.doesNotMatch(main.props.class, /keyboard-focus/);
+  assert.match(palette.props.class, /palette-entry/);
+  await ui.dispatch("keydown", { key: "Tab" });
+  editorKey(field, "Tab", "Tab", { ...linuxKeys, ctrlKey: false, target: ui.focused });
+  await nextTick();
+  assert.match(main.props.class, /keyboard-focus/);
+  assert.doesNotMatch(palette.props.class, /palette-entry/);
   assert.equal(editorKey(field, "Escape", "Escape", { target: ui.focused }), true);
   await nextTick();
   assert.equal(commands.props["aria-expanded"], false);
@@ -158,4 +167,67 @@ test("palette keyboard focus, selection, native history events and redo branchin
   assert.equal(field.value, "first 🧭\nkeep  ");
   assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection], [0, 8, "backward"]);
   assert.equal(ui.calls.length, 0);
+});
+
+test("palette Bold uses a new selection after returning to the textarea without editing", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "first second");
+  field.setSelectionRange(0, 5, "forward");
+  const commands = ui.button("Commands");
+  await commands.props.onClick();
+  assert.equal(commands.props["aria-expanded"], true);
+  assert.notEqual(ui.focused, field);
+
+  field.focus();
+  field.setSelectionRange(6, 12, "backward");
+  const bold = ui.nodes().find(node => node.props["aria-keyshortcuts"] === "Meta+B");
+  bold.focus();
+  assert.equal(commands.props["aria-expanded"], true);
+  assert.equal(field.value, "first second");
+  bold.props.onClick();
+  await nextTick();
+  assert.equal(field.value, "first **second**");
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection], [8, 14, "backward"]);
+  assert.equal(ui.focused, field);
+});
+
+test("normal paragraphs render strong in Read and live preview, and Bold toggles either selection", async t => {
+  const ui = mount("Linux x86_64");
+  t.after(() => ui.unmount());
+  const content = readFileSync(new URL("./fixtures/Markdown bold.md", import.meta.url), "utf8");
+  const field = await editableNote(ui, content);
+  const marks = () => ui.nodes().filter(node => node.tag === "strong").map(renderedText);
+  assert.deepEqual(marks(), ["bold text", "a compass 🧭"]);
+  const start = content.indexOf("**bold");
+  const end = start + "**bold text**".length;
+  for (const [head, tail] of [[start + 2, end - 2], [start, end]]) {
+    field.setSelectionRange(head, tail, "backward");
+    field.scrollTop = 11;
+    assert.equal(editorKey(field, "b", "KeyB", linuxKeys), true);
+    await nextTick();
+    assert.equal(field.value, content.replace("**bold text**", "bold text"));
+    assert.deepEqual(marks(), ["a compass 🧭"]);
+    assert.equal(editorKey(field, "z", "KeyZ", linuxKeys), true);
+    assert.equal(field.value, content);
+    assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop],
+      [head, tail, "backward", 11]);
+  }
+  await nextTick();
+  await ui.button("Cancel").props.onClick();
+  assert.deepEqual(marks(), ["bold text", "a compass 🧭"]);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("the tab-indented Root fixture keeps the exact literal preview after Bold", async t => {
+  const ui = mount("Linux x86_64");
+  t.after(() => ui.unmount());
+  const content = "\uFEFFfirst 🧭\r\n\tlast line  ";
+  const field = await editableNote(ui, content);
+  field.setSelectionRange(0, 8, "backward");
+  assert.equal(editorKey(field, "b", "KeyB", linuxKeys), true);
+  await nextTick();
+  const literal = ui.nodes().find(node => node.props["aria-label"] === "Literal Markdown preview");
+  assert.equal(renderedText(literal), "\uFEFF**first 🧭**\r\n\tlast line  ");
+  assert.ok(ui.nodes().every(node => node.tag !== "strong"));
 });

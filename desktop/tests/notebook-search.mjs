@@ -131,7 +131,7 @@ for (const recoveryError of [null, "notebook_changed", "inactive_session"]) {
 test("search form, exact source focus and scroll, and Back preserve results and bytes", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
-  const row = hit("Nested/種.md", 203);
+  const row = hit("Nested/種.md", 203, "A Friday <script>");
   const picking = ui.button("Open Notebook").props.onClick();
   ui.calls.shift().resolve(selection("scope", [row.path]));
   await picking;
@@ -170,7 +170,9 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assert.deepEqual(search.args, { session: "scope", order: search.args.order, phrase: " friday " });
   search.resolve(searchReply(search, [row]));
   await searching;
-  assert.ok(ui.nodes().some(node => node.text === row.excerpt));
+  const excerpt = ui.nodes().find(node => node.props.class === "search-excerpt");
+  assert.equal(renderedText(excerpt), row.excerpt);
+  assert.deepEqual(ui.nodes().filter(node => node.tag === "mark").map(renderedText), [" Friday "]);
   assert.ok(ui.nodes().every(node => node.tag !== "script"));
   const reader = ui.nodes().find(node => node.tag === "section");
   reader.scrollTop = 83;
@@ -205,7 +207,7 @@ test("search form, exact source focus and scroll, and Back preserve results and 
   assert.equal(ui.focused, ui.button(sourceLabel(row)));
   assert.equal(ui.focused.props["aria-current"], "true");
   assertKeyboardFocus(true);
-  assert.ok(ui.nodes().every(node => node.tag !== "mark"));
+  assert.deepEqual(ui.nodes().filter(node => node.tag === "mark").map(renderedText), [" Friday "]);
   assert.equal(reader.scrollTop, 83);
   assert.equal(ui.calls.length, 0);
 });
@@ -238,6 +240,7 @@ test("cross-folder search, verified source and Back preserve sidebar navigation"
   assert.equal(search.args.phrase, "friday");
   search.resolve(searchReply(search, rows));
   await searching;
+  assert.deepEqual(marks(), ["Friday", "Friday"]);
   pane().scrollTop = 83;
   ui.nodes().find(node => node.tag === "input").props.onInput({ target: { value: "unsent" } });
   const opening = click(sourceLabel(rows[1]));
@@ -280,7 +283,7 @@ test("cross-folder search, verified source and Back preserve sidebar navigation"
   assert.equal(ui.focused, ui.button(sourceLabel(rows[1])));
   assert.equal(ui.focused.props["aria-current"], "true");
   assert.equal(pane().scrollTop, 83);
-  assert.deepEqual(marks(), []);
+  assert.deepEqual(marks(), ["Friday", "Friday"]);
   await click("All notes");
   const reading = click(path);
   const read = ui.calls.shift();
@@ -466,20 +469,42 @@ test("verified literal marks survive view toggles and preserve preview blocks an
   }
 });
 
+test("body results highlight only the excerpt when the path also matches", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const path = "Match/Match.md";
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", [path]));
+  await picking;
+  const searching = ui.submitSearch("match");
+  const search = ui.calls.shift();
+  search.resolve(searchReply(search, [hit(path, 1, "Match in body")]));
+  await searching;
+  const marks = ui.nodes().filter(node => node.tag === "mark");
+  assert.deepEqual(marks.map(mark => [mark.parent.props.class, renderedText(mark)]), [
+    ["search-excerpt", "Match"],
+  ]);
+  const row = ui.button(sourceLabel(hit(path, 1))).parent;
+  assert.equal(renderedText(row.children[0].children.find(node => node.tag === "bdi")), path);
+});
+
 test("filename and folder rows verify exact notes without line markers and restore results", async t => {
   const ui = mount("Linux x86_64");
   t.after(() => ui.unmount());
   const path = "Match/e\u0301.md";
-  const filename = "Other/Match.md";
+  const filename = "mATCH/Deep/<Match>.md";
   const picking = ui.button("Open Notebook").props.onClick();
   ui.calls.shift().resolve(selection("1", [path, filename]));
   await picking;
-  const searching = ui.submitSearch("Match");
+  const searching = ui.submitSearch("match");
   const search = ui.calls.shift();
   const folder = { path, kind: "folder" };
   const file = { path: filename, kind: "filename" };
   search.resolve(searchReply(search, [folder, file]));
   await searching;
+  assert.deepEqual(ui.nodes().filter(node => node.tag === "mark").map(renderedText), ["Match", "Match"]);
+  assert.deepEqual(ui.nodes().filter(node => node.tag === "bdi" && node.parent.parent.tag === "li")
+    .slice(-2).map(renderedText), [path, filename]);
   const button = row => ui.button(`Open note: ${row.path}`);
   for (const [row, badge] of [[folder, "Folder match"], [file, "Filename match"]]) {
     const action = button(row);

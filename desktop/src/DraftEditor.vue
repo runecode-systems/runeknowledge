@@ -16,11 +16,11 @@ const props = defineProps<{
   recovering: boolean;
   dirty: boolean;
 }>();
-const emit = defineEmits<{ keyboard: [] }>();
 const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
 const palette = ref<HTMLElement | null>(null);
 const open = ref(false);
+const enteringPalette = ref(false);
 const blocked = computed(() => props.saving || props.recovering || binding.composing);
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const fieldFocused = ref(false);
@@ -34,6 +34,7 @@ const menuHistory = computed(() => {
 });
 defineExpose({ field, menuHistory, moveMenuHistory });
 
+let paletteEntry: EditorState | undefined;
 let beforeInput: EditorSelection | undefined;
 let nativeHistory: { type: string; selection: EditorSelection; addressed: boolean } | undefined;
 let group: { type: string; edit: TextTransaction; started: number } | undefined;
@@ -52,6 +53,11 @@ function addressed(event: Event) {
 function menuFocused() {
   const input = field.value;
   return fieldFocused.value && !!input && input.ownerDocument.activeElement === input;
+}
+
+function focusField() {
+  paletteEntry = undefined;
+  fieldFocused.value = true;
 }
 
 function blurField() {
@@ -143,7 +149,8 @@ function restore(state: EditorState, focus: boolean) {
 function format(command: MarkdownCommand) {
   if (!usable() || !binding.writable() || binding.composing) return;
   breakInputRun();
-  const before = snapshot();
+  const before = paletteState() ?? snapshot();
+  paletteEntry = undefined;
   const after = applyCommand(command, before);
   record(before, after);
   open.value = false;
@@ -249,7 +256,7 @@ function endComposition(event: CompositionEvent) {
   binding.compose(false);
 }
 
-async function togglePalette(keyboard = false) {
+async function togglePalette() {
   if (!usable() || !binding.writable() || binding.composing) return;
   if (open.value) {
     closePalette();
@@ -258,17 +265,26 @@ async function togglePalette(keyboard = false) {
   breakInputRun();
   const input = field.value!;
   const active = input.ownerDocument.activeElement;
+  paletteEntry = snapshot();
+  enteringPalette.value = true;
   open.value = true;
-  if (keyboard) emit("keyboard");
   await nextTick();
   if (usable() && open.value && input === field.value && input.ownerDocument.activeElement === active) {
     palette.value?.querySelector("button")?.focus({ preventScroll: true });
   }
 }
 
+function paletteState() {
+  return open.value && paletteEntry?.text === binding.text && !menuFocused() ? paletteEntry : undefined;
+}
+
 function closePalette() {
+  const state = paletteState();
   open.value = false;
-  if (usable()) field.value?.focus({ preventScroll: true });
+  paletteEntry = undefined;
+  if (!usable()) return;
+  if (state) restore(state, true);
+  else field.value?.focus({ preventScroll: true });
 }
 
 function shortcut(event: KeyboardEvent) {
@@ -282,6 +298,7 @@ function shortcut(event: KeyboardEvent) {
     }
   }
   if (event.defaultPrevented) return;
+  if (open.value && !ime && key === "tab" && !event.ctrlKey && !event.metaKey && !event.altKey) enteringPalette.value = false;
   if (!ime && key === "escape" && open.value) {
     event.preventDefault();
     closePalette();
@@ -300,7 +317,7 @@ function shortcut(event: KeyboardEvent) {
   if (!(key === "p" && event.shiftKey) && !command) return;
   event.preventDefault();
   if (event.repeat) return;
-  if (key === "p") void togglePalette(true);
+  if (key === "p") void togglePalette();
   else if (command) format(command.id);
 }
 
@@ -336,6 +353,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         :aria-keyshortcuts="keyShortcut('Shift+Z')" @click="moveHistory(true, true)">Redo</button>
     </div>
     <div v-if="open" :id="id + '-commands'" ref="palette" class="markdown-commands"
+      :class="{ 'palette-entry': enteringPalette }"
       role="group" aria-label="Markdown commands">
       <button v-for="command in markdownCommands" :key="command.id" class="control"
         type="button" :disabled="blocked" :aria-keyshortcuts="commandShortcut(command, true)"
@@ -349,7 +367,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         <textarea :id="id" ref="field" :value="binding.text"
           :readonly="saving || recovering" spellcheck="false" autocapitalize="off" autocomplete="off"
           @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
-          @compositionend="endComposition" @focus="fieldFocused = true" @blur="blurField"
+          @compositionend="endComposition" @focus="focusField" @blur="blurField"
           @pointerdown="breakInputRun" />
       </div>
       <section class="side-preview" aria-label="Live preview">

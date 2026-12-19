@@ -218,3 +218,14 @@ test("source conversion preserves formatting and rejects unsupported source", ()
     assert.equal(exactSource(editableSource(""), input), null);
   }
 });
+
+test("strong preview leaves ambiguous syntax literal and bounds strong nodes", () => {
+  for (const text of [
+    "***nested***", "**unclosed", "** two **", "**cross\nline**",
+    "\\**escaped**", "`**code**`", "[**link**](https://example.invalid)",
+    "**html** <img src=remote>", "![**embed**](remote)",
+    "**first**".concat(" **again**".repeat(256)),
+  ]) {
+    assert.deepEqual(previewMarkdown(text), { kind: "blocks", blocks: [{ kind: "paragraph", text }] });
+  }
+});

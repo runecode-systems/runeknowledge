@@ -96,7 +96,8 @@ export function notebookFolders(paths: readonly string[]): Map<string, Folder> {
 
 type Block =
   | { kind: "heading"; level: number; text: string }
-  | { kind: "paragraph" | "quote" | "code"; text: string }
+  | { kind: "paragraph"; text: string; strong?: string[] }
+  | { kind: "quote" | "code"; text: string }
   | { kind: "unordered"; items: string[] }
   | { kind: "ordered"; start: number; items: string[] };
 
@@ -127,6 +128,26 @@ function headingText(text: string): string {
   return separator === start ? text : text.slice(0, separator);
 }
 
+// Only recognize isolated, same-line pairs in otherwise plain paragraphs.
+function paragraphStrong(text: string, remaining: number): string[] | undefined {
+  if (!remaining || !text.includes("**") || /[\\`_~<>\[\]]|:\/\//.test(text)) return;
+  const parts = text.split("**", 2 * remaining + 2);
+  if (parts.length % 2 === 0 || parts.length > 2 * remaining + 1 || parts.length === 1) return;
+  for (const [index, part] of parts.entries()) {
+    if (part.includes("*")) return;
+    if (index % 2) {
+      if (!/^\S(?:[^\r\n]*\S)?$/.test(part)) return;
+    } else {
+      // Restrict the text outside a pair to unambiguous delimiter boundaries.
+      if (index && part && !/^[\s\p{P}]/u.test(part)) return;
+      if (index < parts.length - 1 && part && !/[\s\p{P}]$/u.test(part)) return;
+    }
+  }
+  // Empty text between pairs would make a four-asterisk run.
+  if (parts.slice(1, -1).some(part => !part)) return;
+  return parts;
+}
+
 export function previewMarkdown(source: string): Preview {
   // The byte limit bounds parsing and the line limit also bounds list item nodes.
   if (source.length > maxBytes || new TextEncoder().encode(source).length > maxBytes) {
@@ -139,6 +160,7 @@ export function previewMarkdown(source: string): Preview {
   const blocks: Block[] = [];
   const line = (index: number) => lines[index] ?? "";
   let index = 0;
+  let strongBudget = 256;
 
   const frontmatter = /^(---|\+\+\+)[ \t]*$/.exec(line(0))?.[1];
   if (frontmatter) {
@@ -204,7 +226,10 @@ export function previewMarkdown(source: string): Preview {
         index += 2;
       } while (!blank.test(line(index)) && !fence.test(line(index)) && !heading.test(line(index))
         && !quote.test(line(index)) && !ordered.test(line(index)) && !unordered.test(line(index)));
-      blocks.push({ kind: "paragraph", text: lines.slice(start, index - 1).join("") });
+      const paragraph = lines.slice(start, index - 1).join("");
+      const strong = paragraphStrong(paragraph, strongBudget);
+      if (strong) strongBudget -= (strong.length - 1) / 2;
+      blocks.push(strong ? { kind: "paragraph", text: paragraph, strong } : { kind: "paragraph", text: paragraph });
       continue;
     }
     index += 2;
