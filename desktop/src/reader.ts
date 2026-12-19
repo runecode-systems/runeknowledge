@@ -1,6 +1,11 @@
+interface PathEntry {
+  path: string;
+  name: string;
+}
+
 interface PathGroup {
   parent: string;
-  notes: { path: string; name: string }[];
+  notes: PathEntry[];
 }
 
 const maxDecoratedMatches = 256;
@@ -52,6 +57,36 @@ export function pathGroups(paths: readonly string[]): PathGroup[] {
     else groups.push({ parent, notes: [entry] });
   }
   return groups;
+}
+
+interface Folder {
+  parent: string;
+  children: PathEntry[];
+  notes: PathEntry[];
+}
+
+export function notebookFolders(paths: readonly string[]): Map<string, Folder> {
+  const root: Folder = { parent: "", children: [], notes: [] };
+  const folders = new Map([["", root]]);
+  for (const path of paths) {
+    const components = path.split("/");
+    const name = components.pop() ?? "";
+    let parent = "";
+    let folder = root;
+    for (const component of components) {
+      const childPath = parent ? `${parent}/${component}` : component;
+      let child = folders.get(childPath);
+      if (!child) {
+        child = { parent, children: [], notes: [] };
+        folders.set(childPath, child);
+        folder.children.push({ path: childPath, name: component });
+      }
+      parent = childPath;
+      folder = child;
+    }
+    folder.notes.push({ path, name });
+  }
+  return folders;
 }
 
 type Block =
