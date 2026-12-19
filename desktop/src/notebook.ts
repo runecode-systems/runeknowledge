@@ -53,3 +53,14 @@ export function showSource(session: string, generation: number, ordinal: number,
   Promise<Note & { generation: number; ordinal: number; line: number }> {
   return invoke("show_source", { session, generation, ordinal, order });
 }
+
+export interface Backlinks {
+  session: string;
+  path: string;
+  hits: { path: string; line: number }[];
+  truncated: boolean;
+}
+
+export function noteBacklinks(session: string, path: string): Promise<Backlinks> {
+  return invoke("note_backlinks", { session, path });
+}

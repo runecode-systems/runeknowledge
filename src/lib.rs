@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 mod backlinks;
 mod desktop_save;
 use desktop_save::Child;
-pub use desktop_save::EditableSource;
+pub use desktop_save::{EditableSource, read_bound_note};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod index;
 mod resolve;
 mod search;
 #[doc(hidden)]
 pub use backlinks::experimental::experimental_stable_link;
-pub use backlinks::{Backlink, BacklinkResults, backlinks};
+pub use backlinks::{Backlink, BacklinkResults, backlinks, backlinks_listed};
 #[doc(hidden)]
 pub use resolve::collection::experimental_resolve;
 pub use resolve::{Resolution, resolve};
@@ -508,8 +508,18 @@ fn commit(
         &original,
         ValidationStep::BeforeWrite(&staged.file),
     )?;
+    if target.is_pinned() {
+        checkpoint(SaveStep::Write)?;
+        validate(
+            notebook,
+            &original,
+            ValidationStep::BeforeWrite(&staged.file),
+        )?;
+    }
     staged.file.write_all(&base[..range.start])?;
-    checkpoint(SaveStep::Write)?;
+    if !target.is_pinned() {
+        checkpoint(SaveStep::Write)?;
+    }
     staged.file.write_all(replacement)?;
     staged.file.write_all(&base[range.end..])?;
     let mode = original.mode() & 0o777;
@@ -519,6 +529,13 @@ fn commit(
         .then(|| staged.file.metadata())
         .transpose()?;
     checkpoint(SaveStep::TempSync)?;
+    if target.is_pinned() {
+        validate(
+            notebook,
+            &original,
+            ValidationStep::BeforeWrite(&staged.file),
+        )?;
+    }
     staged.file.sync_all()?;
 
     if let Some(staged_generation) = staged_generation {

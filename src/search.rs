@@ -1,10 +1,8 @@
-use crate::{
-    EditableSource, Error, ListDiagnostic, Notebook, inspect, relative_path, same_generation,
-};
+use crate::desktop_save::NotePath;
+use crate::{EditableSource, Error, ListDiagnostic, Notebook, inspect, same_generation};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
-use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -59,6 +57,7 @@ pub struct ListedSearch {
 pub struct SearchSource {
     // Keep the inode pinned even if the note is deleted or replaced.
     file: File,
+    binding: NotePath,
     metadata: Metadata,
     contents: String,
 }
@@ -125,30 +124,22 @@ fn search_paths(
 
 impl SearchSource {
     fn capture(notebook: &Notebook, path: &str, input: &mut usize) -> Result<Self, Error> {
-        relative_path(OsStr::new(path))?;
-        let name = Path::new(path);
-        if name.extension() != Some(OsStr::new("md")) || path.chars().any(unsafe_for_output) {
+        if path.chars().any(unsafe_for_output) {
             return Err(Error::Invalid(
                 "expected a terminal-safe relative Markdown path",
             ));
         }
-        let target = notebook.root.join(name);
-        let (mut file, metadata) = notebook.open_note(&target)?;
-        let size = usize::try_from(metadata.len())
-            .ok()
-            .filter(|size| *size <= NOTE_BYTES && *size <= *input)
-            .ok_or(Error::Invalid("desktop search input limit exceeded"))?;
-        *input -= size;
-        let mut bytes = Vec::with_capacity(size);
-        (&mut file).take(metadata.len()).read_to_end(&mut bytes)?;
-        notebook.check_parent(&target)?;
-        if bytes.len() != size || !same_generation(&metadata, &crate::regular_metadata(&target)?) {
-            return Err(Error::Stale);
-        }
+        let binding = NotePath::open(&notebook.root, &notebook.directory, path)?;
+        let (file, metadata, bytes) = binding.snapshot(Some((
+            input,
+            NOTE_BYTES,
+            "desktop search input limit exceeded",
+        )))?;
         let contents =
             String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
         Ok(Self {
             file,
+            binding,
             metadata,
             contents,
         })
@@ -169,7 +160,8 @@ impl SearchSource {
         };
         let mut budget = NOTE_BYTES;
         let latest = Self::capture(&notebook, path, &mut budget)?;
-        if !same_generation(&self.metadata, &latest.metadata)
+        if !self.binding.same_binding(&latest.binding)
+            || !same_generation(&self.metadata, &latest.metadata)
             || self.contents != latest.contents
             || line
                 .checked_sub(1)
@@ -180,8 +172,7 @@ impl SearchSource {
         }
         if editable
             && let Some(source) = EditableSource::from_verified(
-                notebook,
-                path,
+                latest.binding,
                 latest.file,
                 latest.metadata,
                 &latest.contents,

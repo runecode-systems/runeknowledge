@@ -134,8 +134,8 @@ target/debug/rkn read "$notebook" 'Projects/Atlas/種.md'
    Use Tab or Shift+Tab and Enter to activate **Browse folders**, **Projects/**,
    **Atlas/** and `種.md`. Verify each folder transition focuses the new
    location, **Projects/** shows **Atlas/**, and **Atlas/** shows the seed log.
-   Compare Source with CLI read output and verify the nested note has no
-   **Edit Source** action.
+   Compare Source with CLI read output. Verify **Edit Source** is available
+   and leave the file untouched.
 2. Scroll down in Source. Use **Up**, **Show containing folder**, and **All
    notes**. Verify the source, scroll position and selection survive, and the
    current note is marked when visible. At the root, verify there is no **Up**
@@ -204,9 +204,22 @@ picker, select the printed `Notebook` directory.
 trial=$(mktemp -d)
 trial=$(cd "$trial" && pwd -P)
 notebook="$trial/Notebook"
-mkdir -p "$notebook/Nested"
+mkdir -p "$notebook/Nested/Deep" "$notebook/Other"
+mkdir -p "$notebook/A"
+sibling='A '
+if ! mkdir "$notebook/$sibling"; then
+  sibling=B
+  mkdir "$notebook/$sibling"
+fi
+printf '\357\273\277# Same 🧭\r\n\tKeep  ' > "$trial/Shared original.md"
+printf '\357\273\277# 観測 🧭\r\n\tKeep  ' > "$trial/Shared expected.md"
+cp "$trial/Shared original.md" "$notebook/A/Shared.md"
+cp "$trial/Shared original.md" "$notebook/$sibling/Shared.md"
 cp examples/Inbox.md "$notebook/Conflict.md"
-cp 'examples/Projects/Atlas/種.md' "$notebook/Nested/Child.md"
+printf '\357\273\277# Lantern 🧭\r\n\tlast line  ' > "$notebook/Nested/Deep/Child.md"
+printf '# Other Child\n' > "$notebook/Other/Child.md"
+printf '[Lantern](Nested/Deep/Child.md#lantern)\n[Other](Other/Child.md)\n' > "$notebook/Links.md"
+printf '[Outside](Notebook/Nested/Deep/Child.md)\n' > "$trial/Outside.md"
 printf '\357\273\277first 🧭\r\n\tlast line  ' > "$notebook/Root.md"
 printf '\357\273\277first 🧭\r\n\tlast entry  ' > "$trial/Expected.md"
 printf '%s\n' "$notebook"
@@ -225,10 +238,31 @@ printf '%s\n' "$notebook"
    ```
 
    Reopen the Notebook and check the canonical source again.
-2. Open the nested note. Confirm **Read** and **Source** work. Confirm **Edit
-   Source** is absent. Add an invalid UTF-8 `.md` file, reopen, and confirm that
-   the partial listing also offers no editing. Remove that fixture before
-   continuing. Add two root notes and reopen the Notebook. Both should show the
+2. Open `Shared.md` from `$sibling` first and then from `A`. Use
+   **Open beside** on the background tab. Check the exact paths on the tabs
+   and in the pane headings. Choose **Edit Source** in each pane. While the
+   pane for `A/Shared.md` has focus, use an IME to change its heading to
+   `# 観測 🧭`. Try the save shortcut during composition, then finish
+   composition and save with Command+S on macOS or Ctrl+S on Fedora.
+   Focus the other pane and edit its draft while the acknowledgement is
+   pending if you can observe that interval. Confirm that the save and
+   reread for A leave the other pane's draft, focus, selection and textarea
+   scroll intact. Record separately if the save finished before you could
+   switch focus. The Vue test forces this ordering with deferred IPC.
+   Try window close and Notebook replacement with the other draft open.
+   Close the split, reopen it from the tab, and verify the other draft and
+   selection return. Discard that draft and compare the canonical bytes.
+
+   ```sh
+   cmp "$trial/Shared expected.md" "$notebook/A/Shared.md"
+   cmp "$trial/Shared original.md" "$notebook/$sibling/Shared.md"
+   target/debug/rkn read "$notebook" A/Shared.md > "$trial/Shared read.md"
+   cmp "$trial/Shared expected.md" "$trial/Shared read.md"
+   ```
+
+   Add an invalid UTF-8 `.md` file and reopen. Confirm that valid notes still
+   open and the partial listing offers neither editing nor backlinks. Remove
+   the invalid file. Add two root notes and reopen. Both should show the
    line-ending explanation and omit **Edit Source**.
 
    ```sh
@@ -251,13 +285,37 @@ printf '%s\n' "$notebook"
 4. With a draft open, move the selected root aside and put a replacement folder
    with identical original filenames and bytes at the old path. Save and
    confirm that the draft remains available to copy. Check the files and
-   directory entries in both roots for changes.
+   directory entries in both roots for changes. Discard the draft, then
+   restore the original Notebook directory before continuing.
 5. While editing, use the keyboard to try changing notes and opening another
    Notebook. Try closing a dirty window. On macOS, also try the application
    menu’s **Quit**, ⌘Q, and Dock **Quit**. Confirm that each leaves the draft in
    place. Use an IME and check that Save is disabled during composition.
    Confirm that **Discard changes** exits the draft. Verify that a clean
    window can close and that macOS **Quit** exits with a clean window.
+
+6. With a nested draft active, move `Nested` into the disposable trial
+   directory and put an identical copy at its old location. Save and
+   confirm the draft stays available and both copies match the pre-save
+   bytes. Repeat after a fresh reopen with a symlink at the old location.
+   Reread must fail for the symlink case. Check that neither directory has
+   leftover `.rk-*.tmp` files. Discard the draft and restore the original
+   directory after each case. Move the line-ending fixtures outside the
+   Notebook before the backlink check.
+7. On the clean Notebook, open `Nested/Deep/Child.md` and choose **Find
+   backlinks**. Verify only `Links.md` line 1 appears. The other
+   `Child.md` should instead show line 2. Click a row and check the source
+   opens as a fresh read. Switch tabs or Notebooks immediately after
+   requesting backlinks and look for a late reply on the wrong note.
+   Reopen the original Notebook, then move a listed source aside without
+   reopening and refresh backlinks. An incomplete scan must show the
+   inspection error without publishing rows.
+8. Resize the window to check that live preview and the second pane stack
+   cleanly. Use Tab and Shift+Tab to reach both editors and the split
+   controls, and check focus visibility and the exact path announced by the
+   screen reader. With a saved note, close a background tab, then the
+   active tab. Verify the next remaining tab opens. Close the split and
+   reopen the Notebook to verify the tabs and backlink results clear.
 
 ## Literal search and Show source
 
