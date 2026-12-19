@@ -151,7 +151,7 @@ pkg-config --modversion webkit2gtk-4.1 wayland-client
 From `desktop/`, with the locked inputs available offline:
 
 ```sh
-npm ci --offline --no-audit --no-fund
+npm ci --offline --include=optional --no-audit --no-fund
 npm run check
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked --offline
@@ -165,8 +165,9 @@ from the repository root with `cargo build --locked --offline --bin rkn` and
 
 ## Verification
 
-With the existing desktop dependencies available, run the headless reader
-checks from `desktop/` using Node 26.
+With the existing desktop dependencies available, run the headless renderer
+checks from `desktop/` using Node 24 or later. Node 22.22.3 also works.
+`reader.test.mjs` loads all renderer workflow suites.
 
 ```sh
 node --test tests/reader.test.mjs
