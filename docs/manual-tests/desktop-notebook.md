@@ -408,6 +408,15 @@ cp "desktop/tests/fixtures/Markdown bold.md" "$notebook/Markdown bold.md"
    procedure above. Undo and redo inside the draft and confirm Save remains
    disabled and the external comparison is still shown. Discard and start
    editing again. Undo should be unavailable in the new draft.
+7. On Fedora, select a word in the textarea and click **Commands**. Check
+   that the selection stays visibly highlighted and no orange button ring
+   appears. Click **Bold** and check that the word stays selected inside the
+   markers and **Commands** stays open. Select a different word, click
+   **Bold** again, and check that only the new word changes. Click
+   **Commands** again and check that it closes with the current selection
+   still highlighted. Reopen with Ctrl+Shift+P and press it again while
+   **Heading 1** has focus. Check that the palette closes and focus and
+   selection return to the textarea. Repeat with Escape.
 
 ## Search note text, filenames and folders
 

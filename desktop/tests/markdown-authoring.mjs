@@ -133,10 +133,11 @@ test("palette keyboard focus, selection, native history events and redo branchin
   assert.equal(commands.props["aria-expanded"], false);
   assert.equal(ui.focused, field);
   assert.equal(ui.button("Undo").props.disabled, true);
-  await commands.props.onClick();
+  await commands.props.onClick({ detail: 0 });
   await nextTick();
   bold().props.onClick();
   await nextTick();
+  assert.equal(commands.props["aria-expanded"], true);
   assert.equal(field.value, "**first 🧭**\nkeep  ");
   assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop],
     [2, 10, "backward", 12]);
@@ -175,7 +176,8 @@ test("palette Bold uses a new selection after returning to the textarea without 
   const field = await editableNote(ui, "first second");
   field.setSelectionRange(0, 5, "forward");
   const commands = ui.button("Commands");
-  await commands.props.onClick();
+  commands.focus();
+  await commands.props.onClick({ detail: 0 });
   assert.equal(commands.props["aria-expanded"], true);
   assert.notEqual(ui.focused, field);
 
@@ -190,6 +192,113 @@ test("palette Bold uses a new selection after returning to the textarea without 
   assert.equal(field.value, "first **second**");
   assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection], [8, 14, "backward"]);
   assert.equal(ui.focused, field);
+});
+
+test("Fedora pointer commands keep focus and use the live selection across clicks", async t => {
+  const ui = mount("Linux x86_64");
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "first second");
+  const commands = ui.button("Commands");
+  async function pointerClick(button) {
+    let prevented = false;
+    await ui.dispatch("pointerdown");
+    button.props.onMousedown({ button: 0, preventDefault() { prevented = true; } });
+    if (!prevented) button.focus();
+    await button.props.onClick({ detail: 1 });
+    await nextTick();
+    assert.equal(ui.focused, field);
+  }
+
+  const range = () => [field.selectionStart, field.selectionEnd, field.selectionDirection];
+  field.setSelectionRange(0, 5, "backward");
+  await pointerClick(commands);
+  assert.equal(commands.props["aria-expanded"], true);
+  assert.deepEqual(range(), [0, 5, "backward"]);
+  const bold = ui.nodes().find(node => node.props["aria-keyshortcuts"] === "Control+B");
+  await pointerClick(bold);
+  assert.equal(field.value, "**first** second");
+  assert.deepEqual(range(), [2, 7, "backward"]);
+  assert.equal(commands.props["aria-expanded"], true);
+  field.setSelectionRange(10, 16, "forward");
+  await pointerClick(bold);
+  assert.equal(field.value, "**first** **second**");
+  assert.deepEqual(range(), [12, 18, "forward"]);
+  assert.equal(commands.props["aria-expanded"], true);
+  await pointerClick(commands);
+  assert.equal(commands.props["aria-expanded"], false);
+  assert.deepEqual(range(), [12, 18, "forward"]);
+  assert.equal(editorKey(field, "z", "KeyZ", linuxKeys), true);
+  assert.equal(field.value, "**first** second");
+  assert.deepEqual(range(), [10, 16, "forward"]);
+  assert.equal(editorKey(field, "z", "KeyZ", linuxKeys), true);
+  assert.equal(field.value, "first second");
+  assert.deepEqual(range(), [0, 5, "backward"]);
+});
+
+test("the palette toggle works on a focused command and ignores unrelated inputs and IME", async t => {
+  const ui = mount("Linux x86_64");
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "text");
+  const commands = ui.button("Commands");
+  const toggle = options => editorKey(field, "P", "KeyP", { ...linuxKeys, shiftKey: true, ...options });
+  field.setSelectionRange(0, 4, "backward");
+  assert.equal(toggle(), true);
+  await nextTick();
+  const firstCommand = ui.focused;
+  const search = ui.nodes().find(node => node.props.id === "notebook-search");
+  search.focus();
+  assert.equal(toggle({ target: search }), false);
+  assert.equal(toggle({ target: firstCommand }), false);
+  firstCommand.focus();
+  assert.equal(toggle({ target: firstCommand, isComposing: true }), false);
+  assert.equal(toggle({ target: firstCommand, repeat: true }), true);
+  assert.equal(commands.props["aria-expanded"], true);
+  assert.equal(toggle({ target: firstCommand }), true);
+  await nextTick();
+  assert.equal(commands.props["aria-expanded"], false);
+  assert.equal(ui.focused, field);
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection], [0, 4, "backward"]);
+
+  commands.focus();
+  await commands.props.onClick({ detail: 1 });
+  assert.equal(ui.focused, commands);
+  assert.equal(commands.props["aria-expanded"], true);
+  assert.equal(toggle({ target: commands }), true);
+  await nextTick();
+  assert.equal(commands.props["aria-expanded"], false);
+  assert.equal(ui.focused, field);
+});
+
+test("an open palette cannot format during composition, saving or after invalidation", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "text");
+  const commands = ui.button("Commands");
+  await commands.props.onClick({ detail: 1 });
+  const bold = ui.nodes().find(node => node.props["aria-keyshortcuts"] === "Meta+B");
+  field.setSelectionRange(0, 4, "forward");
+
+  async function assertBlocked() {
+    await nextTick();
+    assert.equal(bold.props.disabled, true);
+    assert.equal(commands.props.disabled, true);
+    bold.props.onClick();
+    editorKey(field, "b", "KeyB");
+    assert.equal(field.value, "text");
+    assert.equal(ui.button("Undo").props.disabled, true);
+  }
+
+  field.props.onCompositionstart();
+  await assertBlocked();
+  field.props.onCompositionend({ target: field, data: "" });
+  await nextTick();
+  const pending = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  assert.equal(save.command, "save_note");
+  await assertBlocked();
+  save.resolve({ ...save.args, outcome: "invalidated" });
+  await pending;
+  await assertBlocked();
 });
 
 test("normal paragraphs render strong in Read and live preview, and Bold toggles either selection", async t => {

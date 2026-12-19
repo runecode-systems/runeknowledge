@@ -74,6 +74,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
         this.selectionDirection = direction;
       },
       scrollIntoView(options) { this.revealOptions = options; },
+      contains(target) { return this === target || [...descendants(this)].includes(target); },
       querySelectorAll(selector) {
         assert.equal(selector, ".open-note > button:first-child");
         return [...descendants(this)].filter(child => child.tag === "button"

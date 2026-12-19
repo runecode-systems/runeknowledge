@@ -19,9 +19,11 @@ const props = defineProps<{
 const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
 const palette = ref<HTMLElement | null>(null);
+const paletteToggle = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
 const enteringPalette = ref(false);
 const blocked = computed(() => props.saving || props.recovering || binding.composing);
+const commandsBlocked = computed(() => blocked.value || props.draft.result === "invalidated");
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const fieldFocused = ref(false);
 const menuHistory = computed(() => {
@@ -147,13 +149,12 @@ function restore(state: EditorState, focus: boolean) {
 }
 
 function format(command: MarkdownCommand) {
-  if (!usable() || !binding.writable() || binding.composing) return;
+  if (!usable() || !binding.writable() || commandsBlocked.value) return;
   breakInputRun();
   const before = paletteState() ?? snapshot();
   paletteEntry = undefined;
   const after = applyCommand(command, before);
   record(before, after);
-  open.value = false;
   restore(after, true);
 }
 
@@ -256,20 +257,28 @@ function endComposition(event: CompositionEvent) {
   binding.compose(false);
 }
 
-async function togglePalette() {
-  if (!usable() || !binding.writable() || binding.composing) return;
+function keepFieldFocus(event: MouseEvent) {
+  // Cancel the button's focus transfer while leaving click activation intact.
+  if (event.button === 0 && menuFocused()) event.preventDefault();
+}
+
+async function togglePalette(focusCommands: boolean) {
+  if (!usable() || !binding.writable() || commandsBlocked.value) return;
   if (open.value) {
     closePalette();
     return;
   }
   breakInputRun();
+  open.value = true;
+  enteringPalette.value = focusCommands;
+  if (!focusCommands) return;
+
   const input = field.value!;
   const active = input.ownerDocument.activeElement;
   paletteEntry = snapshot();
-  enteringPalette.value = true;
-  open.value = true;
   await nextTick();
-  if (usable() && open.value && input === field.value && input.ownerDocument.activeElement === active) {
+  if (usable() && !commandsBlocked.value && open.value && enteringPalette.value
+    && input === field.value && input.ownerDocument.activeElement === active) {
     palette.value?.querySelector("button")?.focus({ preventScroll: true });
   }
 }
@@ -299,12 +308,23 @@ function shortcut(event: KeyboardEvent) {
   }
   if (event.defaultPrevented) return;
   if (open.value && !ime && key === "tab" && !event.ctrlKey && !event.metaKey && !event.altKey) enteringPalette.value = false;
-  if (!ime && key === "escape" && open.value) {
+  if (!ime && key === "escape" && open.value && usable()) {
     event.preventDefault();
     closePalette();
     return;
   }
-  if (!addressed(event) || !modifier || event.altKey) return;
+  if (!modifier || event.altKey) return;
+  const inField = addressed(event);
+  if (!ime && key === "p" && event.shiftKey) {
+    const target = event.target as Node | null;
+    const inCommands = usable() && target === field.value!.ownerDocument.activeElement
+      && (target === paletteToggle.value || palette.value?.contains(target));
+    if (!inField && !inCommands) return;
+    event.preventDefault();
+    if (!event.repeat) void togglePalette(true);
+    return;
+  }
+  if (!inField) return;
   if (key === "z" || (ime && event.keyCode === 229 && event.code === "KeyZ")) {
     event.preventDefault();
     if (!ime && !event.repeat) moveHistory(event.shiftKey);
@@ -314,11 +334,9 @@ function shortcut(event: KeyboardEvent) {
   const command = markdownCommands.find(item => ("shift" in item)
     ? event.shiftKey && item.key === event.code
     : !event.shiftKey && item.shortcut.toLowerCase() === key);
-  if (!(key === "p" && event.shiftKey) && !command) return;
+  if (!command) return;
   event.preventDefault();
-  if (event.repeat) return;
-  if (key === "p") void togglePalette();
-  else if (command) format(command.id);
+  if (!event.repeat) format(command.id);
 }
 
 function keyShortcut(key: string) {
@@ -344,9 +362,9 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <button class="control" type="button" :disabled="saving || recovering || binding.composing" @click="usable() && binding.discard()">
         {{ draft.result || dirty || binding.composing ? 'Discard changes' : 'Cancel' }}
       </button>
-      <button class="control" type="button" :disabled="blocked" :aria-expanded="open"
+      <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
         :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
-        @click="togglePalette()">Commands</button>
+        @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
         :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
@@ -356,8 +374,8 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       :class="{ 'palette-entry': enteringPalette }"
       role="group" aria-label="Markdown commands">
       <button v-for="command in markdownCommands" :key="command.id" class="control"
-        type="button" :disabled="blocked" :aria-keyshortcuts="commandShortcut(command, true)"
-        @click="format(command.id)">
+        type="button" :disabled="commandsBlocked" :aria-keyshortcuts="commandShortcut(command, true)"
+        @mousedown="keepFieldFocus" @click="format(command.id)">
         {{ command.label }} <kbd aria-hidden="true">{{ commandShortcut(command, false) }}</kbd>
       </button>
     </div>
