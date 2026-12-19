@@ -5,7 +5,7 @@ use std::fs::File;
 #[derive(Default)]
 pub(super) struct SearchState {
     pub(super) order: u64,
-    results: Option<ListedSearch>,
+    pub(super) results: Option<ListedSearch>,
 }
 
 #[derive(Serialize)]
@@ -37,10 +37,10 @@ pub(crate) struct SourceReply {
     session: String,
     generation: u64,
     ordinal: usize,
-    path: String,
+    pub(crate) path: String,
     line: Option<usize>,
     #[serde(flatten)]
-    note: NoteRead,
+    pub(crate) note: NoteRead,
 }
 
 impl<F: NotebookFs<Identity = File>> Browser<F> {
@@ -108,6 +108,13 @@ impl<F: NotebookFs<Identity = File>> Browser<F> {
     ) -> Result<SearchReply, Error> {
         let mut state = self.state()?;
         Self::check_search(&state, &notebook.session, order)?;
+        if !state
+            .active
+            .as_deref()
+            .is_some_and(|active| std::ptr::eq(active, notebook))
+        {
+            return Err(Error::SearchExpired);
+        }
         let reply = SearchReply {
             session: notebook.session.clone(),
             generation: order,

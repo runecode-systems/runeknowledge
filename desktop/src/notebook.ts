@@ -13,6 +13,7 @@ export interface Note {
   content: string;
   revision: string | null;
   sameBase: boolean;
+  recovery?: DraftRecovery;
 }
 
 export function chooseNotebook(): Promise<Notebook | null> {
@@ -68,4 +69,15 @@ export interface Backlinks {
 
 export function noteBacklinks(session: string, path: string): Promise<Backlinks> {
   return invoke("note_backlinks", { session, path });
+}
+
+export type DraftRecovery = { status: "unavailable" } | {
+  status: "ready";
+  revision: string;
+  token: string;
+  draft: { original: string; source: string; matchesBase: boolean } | null;
+};
+
+export function updateDraft(note: Note, revision: string, token: string, source: string | null): Promise<string> {
+  return invoke("update_draft", { session: note.session, path: note.path, revision, token, source });
 }

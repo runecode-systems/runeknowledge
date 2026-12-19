@@ -509,3 +509,34 @@ printf 'Search.[X] in the body\n' > "$trial/Notebook/Search.[X]/Body.md"
    Its old **Open note** should report the changed source. Refresh the search
    and reopen the result. Start a draft and verify Search and Back to results
    are disabled until the draft is resolved.
+
+## Create a note in the selected folder
+
+Use a disposable copy of the fictional Notebook. Also try an empty folder
+opened as a Notebook.
+
+1. Open **New Note** from All notes or Notebook root. Tab through the dialog
+   and confirm the Notebook's full path, the labeled name field and the two
+   actions. Type a name, then press Escape. Focus returns to **New Note** and
+   the folder has no new file.
+2. Browse to `Projects/Atlas/`. Open **New Note** and check the absolute
+   destination. Try `../Escape` and `Decisions.md`. Check the error and
+   confirm the existing note's bytes are unchanged. Unicode names such as
+   `種` and `Field notes 1.2` are allowed, with up to 252 UTF-8 bytes before
+   the optional lowercase `.md`. Leading or trailing whitespace, a trailing
+   period in the stem, control characters, `< > : " / \ | ? *`, repeated
+   `.md` extensions and Windows device names such as `CON.notes` are rejected.
+   Equivalent spellings collide. Close the form and open **New Note** after
+   the collision.
+3. Create `Field notes`. Check that exactly one zero-byte `Field notes.md`
+   appears, the sidebar selects it and focus moves into its source editor.
+   With another name, double-click **Create** and verify one new file. On
+   macOS, Control-click the **New Note** button before opening the form
+   normally and verify that at most one form opens.
+   Type and save some text, then find the note by filename and body search
+   without reopening the Notebook.
+4. Keep an edited draft in a tab and a second note in Split. Create another
+   note and return to the draft. Check the text, selection and split. With a
+   separate disposable copy, rename the destination folder after opening the
+   form and before Create. Check the error and confirm neither folder
+   contains the proposed note.

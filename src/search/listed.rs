@@ -198,14 +198,13 @@ impl SearchSource {
         {
             return Err(Error::Stale);
         }
-        if editable
-            && let Some(source) = EditableSource::from_verified(
+        if editable {
+            let source = EditableSource::from_verified(
                 latest.binding,
                 latest.file,
                 latest.metadata,
                 &latest.contents,
-            )
-        {
+            );
             return Ok((latest.contents, Some(source)));
         }
         Ok((latest.contents, None))

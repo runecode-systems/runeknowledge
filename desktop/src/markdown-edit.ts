@@ -183,10 +183,12 @@ export interface EditorBinding {
   writable(): boolean;
   get text(): string;
   get composing(): boolean;
+  get discardUnconfirmed(): boolean;
   history: { undo: TextTransaction[]; redo: TextTransaction[] };
   update(state: EditorState): void;
-  compose(value: boolean): void;
+  compose(value: boolean, committed?: string | null): void;
   save(): Promise<void>;
   recover(): Promise<void>;
   discard(): void;
+  closeEditor(): void;
 }

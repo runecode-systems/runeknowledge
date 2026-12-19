@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Local Notebook selection, search, reading, backlinks and source saves in the main window",
+  "description": "Local Notebook selection, search, reading, backlinks, source saves and note creation in the main window",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -10,6 +10,10 @@
     "allow-show-source",
     "allow-save-note",
     "allow-note-backlinks",
+    "allow-prepare-new-note",
+    "allow-cancel-new-note",
+    "allow-create-new-note",
+    "allow-update-draft",
     "allow-set-markdown-history-menu",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

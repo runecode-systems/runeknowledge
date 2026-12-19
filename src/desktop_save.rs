@@ -1,6 +1,12 @@
 //! A whole-source edit bound to the selected directory and original note.
 
+mod new_note;
+pub use new_note::NewNote;
+
 use super::*;
+
+mod drafts;
+pub use drafts::{DraftStore, DraftVersion, RecoveredDraft};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
@@ -18,6 +24,13 @@ impl NotePath {
         let path = relative_path(OsStr::new(path))?;
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         direct_markdown_name(OsStr::new(name))?;
+        Self::in_folder(root, directory, parent, name)
+    }
+
+    fn in_folder(root: &Path, directory: &File, parent: &str, name: &str) -> Result<Self, Error> {
+        if !parent.is_empty() {
+            relative_path(OsStr::new(parent))?;
+        }
         let cstring =
             |name: &str| CString::new(name).map_err(|_| Error::Invalid("invalid Markdown path"));
         let root = Notebook {
@@ -100,11 +113,17 @@ pub struct EditableSource {
 
 impl EditableSource {
     pub fn capture(root: &Path, directory: &File, path: &str) -> Result<Self, Error> {
+        let source = Self::capture_for_recovery(root, directory, path)?;
+        check_line_endings(source.source())?;
+        Ok(source)
+    }
+
+    /// Capture the same binding for a recovery comparison, even for read-only text.
+    pub fn capture_for_recovery(root: &Path, directory: &File, path: &str) -> Result<Self, Error> {
         let binding = NotePath::open(root, directory, path)?;
         let (original, generation, bytes) = binding.snapshot(None)?;
         let source =
             String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
-        check_line_endings(&source)?;
         Ok(Self {
             binding,
             _original: original,
@@ -118,14 +137,17 @@ impl EditableSource {
         original: File,
         generation: Metadata,
         source: &str,
-    ) -> Option<Self> {
-        check_line_endings(source).ok()?;
-        Some(Self {
+    ) -> Self {
+        Self {
             binding,
             _original: original,
             generation,
             source: source.to_owned(),
-        })
+        }
+    }
+
+    pub fn is_editable(&self) -> bool {
+        check_line_endings(&self.source).is_ok()
     }
 
     pub fn source(&self) -> &str {
@@ -147,6 +169,7 @@ impl EditableSource {
         source: &str,
         checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
     ) -> Result<Save, Error> {
+        check_line_endings(self.source())?;
         check_line_endings(source)?;
         // Each save needs its own open file description for flock contention,
         // even when concurrent callers share this snapshot.
@@ -404,6 +427,7 @@ const FLAGS: Option<Flags> = None;
 
 enum Access {
     Read,
+    Directory,
     Create,
     #[cfg(target_os = "linux")]
     Identity,
@@ -422,6 +446,19 @@ fn open_child(directory: &File, name: &CStr, access: Access) -> io::Result<File>
     const O_PATH: c_int = 0o10000000;
     let (access_flags, mode): (c_int, c_int) = match access {
         Access::Read => (flags.nonblock, 0),
+        Access::Directory => {
+            #[cfg(target_os = "macos")]
+            let directory = 0x100000;
+            #[cfg(target_os = "linux")]
+            let directory = if cfg!(target_arch = "aarch64") {
+                0x4000
+            } else {
+                0x10000
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let directory = return Err(io::ErrorKind::Unsupported.into());
+            (directory, 0)
+        }
         Access::Create => (WRITE_ONLY | flags.create_exclusive, 0o600),
         #[cfg(target_os = "linux")]
         Access::Identity => (O_PATH, 0),

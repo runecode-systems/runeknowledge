@@ -394,3 +394,38 @@ mark {
 }
 
 .split-note-results button { text-align: start; }
+
+.new-note-dialog {
+  box-sizing: border-box;
+  width: min(34rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+  background: var(--surface-canvas);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 1.25rem;
+}
+
+.new-note-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.new-note-path {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.new-note-dialog input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.25rem;
+}
+
+.new-note-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: end;
+}

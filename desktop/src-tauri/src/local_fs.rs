@@ -42,7 +42,7 @@ impl NotebookFs for LocalFs {
         identity: &File,
         path: &str,
     ) -> Option<runeknowledge::EditableSource> {
-        runeknowledge::EditableSource::capture(root, identity, path).ok()
+        runeknowledge::EditableSource::capture_for_recovery(root, identity, path).ok()
     }
 
     fn read(&self, root: &Path, identity: &File, path: &OsStr) -> Result<Vec<u8>, Error> {

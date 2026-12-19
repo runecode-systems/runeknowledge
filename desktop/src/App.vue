@@ -2,12 +2,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import DraftRecovery from "./DraftRecovery.vue";
 import DraftEditor from "./DraftEditor.vue";
 import NoteReader from "./NoteReader.vue";
 import NoteHeading from "./NoteHeading.vue";
 import NoteActions from "./NoteActions.vue";
 import NotebookSearch from "./NotebookSearch.vue";
 import { useNotebookSearch } from "./useNotebookSearch";
+import NewNoteDialog from "./NewNoteDialog.vue";
 import NotebookSidebar from "./NotebookSidebar.vue";
 import { notebookFolders, type FolderNavigation } from "./reader";
 import { useSidebarResize } from "./useSidebarResize";
@@ -84,6 +86,10 @@ const openButton = ref<HTMLButtonElement | null>(null);
 const sidebar = ref<InstanceType<typeof NotebookSidebar> | null>(null);
 const reader = ref<HTMLElement | null>(null);
 const folderPath = ref<string | null>(null);
+const newNoteButton = ref<HTMLButtonElement | null>(null);
+const newNoteOpen = ref(false);
+const newNoteUnavailable = computed(() => choosing.value || composing.value || invalidated.value
+  || props.closeGuardUnavailable || notebook.value?.diagnosticCount !== 0);
 const folders = computed(() => notebookFolders(notebook.value?.paths ?? []));
 const splitUnavailable = computed(() => choosing.value || composing.value || invalidated.value
   || openingSource.value || resultsVisible.value || reading.value || besidePath.value !== null || (!note.value && !draft.value)
@@ -93,7 +99,7 @@ const keyboardFocus = ref(false);
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 function usePointerFocus() { keyboardFocus.value = false; }
 function useKeyboardFocus(event: KeyboardEvent) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || newNoteOpen.value) return;
   const doc = focusedPane.value === "beside" ? besideDocument.value
     : focusedPane.value === "primary" ? activeDocument.value : undefined;
   const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
@@ -119,6 +125,7 @@ const {
   activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
   closeBlocked, closeHint, protectClose, editorFormat, besideFormat, noteSwitchHint,
   startEdit, primaryBinding, besideBinding, save, draftSource, isDirty, source, dirty,
+  restoreDraft, discardRecovery, checkpointStatus,
 } = useNotebookDocuments(selectedPath, besidePath, {
   nextReadOrder,
   invalidateNotebook,
@@ -225,11 +232,23 @@ async function openBeside(path: string) {
 }
 const editButton = ref<HTMLButtonElement | null>(null);
 const canEdit = computed(() => !props.closeGuardUnavailable && !choosing.value && !reading.value
-  && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
+  && !hasRecovery(note.value) && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
 
 const canEditBeside = computed(() => !props.closeGuardUnavailable && !choosing.value && !invalidated.value
-  && !besideReading.value && notebook.value?.diagnosticCount === 0
+  && !besideReading.value && !hasRecovery(besideDocument.value?.note) && notebook.value?.diagnosticCount === 0
   && !!besideDocument.value?.note?.revision && besideFormat.value !== null);
+
+function hasRecovery(current?: Note | null) {
+  return current?.recovery?.status === "ready" && !!current.recovery.draft;
+}
+
+async function recoverLocalDraft(doc: EditorDocument, beside = false) {
+  if (props.closeGuardUnavailable || choosing.value || invalidated.value) return;
+  focusedPane.value = beside ? "beside" : "primary";
+  await restoreDraft(doc);
+  await nextTick();
+  if (editorInFocus(doc)) (beside ? besideEditor.value?.field : editor.value)?.focus();
+}
 
 async function edit(beside = false) {
   const doc = beside ? besideDocument.value : activeDocument.value;
@@ -352,7 +371,42 @@ function acceptVerifiedNote(reply: Note, view: "read" | "source") {
   mode.value = view;
 }
 
-const navigationBlocked = computed(() => choosing.value || hasDrafts.value || invalidated.value);
+const navigationBlocked = computed(() => choosing.value || hasDrafts.value || invalidated.value || newNoteOpen.value);
+
+function openNewNote() {
+  if (newNoteOpen.value || newNoteUnavailable.value) return;
+  newNoteOpen.value = true;
+}
+
+async function closeNewNote() {
+  newNoteOpen.value = false;
+  await nextTick();
+  newNoteButton.value?.focus();
+}
+
+async function acceptNewNote(reply: Note & { paths: string[] }) {
+  const current = notebook.value;
+  if (!current || current.session !== reply.session || invalidated.value) {
+    await closeNewNote();
+    return;
+  }
+  if (activeDocument.value?.draft) rememberSelection(activeDocument.value, editor.value);
+  clearNote();
+  leaveResults();
+  notebook.value = { ...current, paths: reply.paths };
+  acceptVerifiedNote(reply, "read");
+  newNoteOpen.value = false;
+  if (hasRecovery(reply)) {
+    // A recreated path can have a draft from the previous file at that path.
+    // Leave the recovery offer visible and reachable after the dialog closes.
+    focusedPane.value = "primary";
+    await nextTick();
+    if (note.value === reply) reader.value?.focus({ preventScroll: true });
+    return;
+  }
+  await edit();
+}
+
 let backlinkRequest = 0;
 const backlinks = shallowRef<Backlinks | null>(null);
 const backlinkStatus = ref("");
@@ -436,7 +490,7 @@ function clearNote() {
 }
 
 async function showFolder(origin: Notebook, target: FolderNavigation) {
-  if (notebook.value !== origin || choosing.value || draft.value) return;
+  if (notebook.value?.session !== origin.session || choosing.value || draft.value) return;
   const selection = selectedPath.value;
   let path: string | null;
   if (target.kind === "containing-folder") {
@@ -453,7 +507,7 @@ async function showFolder(origin: Notebook, target: FolderNavigation) {
   if (path !== null && !folders.value.has(path)) return;
   folderPath.value = path;
   await nextTick();
-  if (notebook.value === origin && folderPath.value === path && !choosing.value && !draft.value
+  if (notebook.value?.session === origin.session && folderPath.value === path && !choosing.value && !draft.value
     && (target.kind !== "containing-folder" || (selectedPath.value === selection && !invalidated.value))) {
     sidebar.value?.focusLocation();
   }
@@ -586,6 +640,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
   <header v-if="notebook" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
     <h1>RuneKnowledge</h1>
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
+    <button ref="newNoteButton" class="control" type="button" :disabled="newNoteUnavailable"
+      @click="openNewNote">New Note</button>
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || hasDrafts" :disabled="hasDrafts" @click="choose">Open Notebook</button>
   </header>
@@ -639,6 +695,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 :disabled="splitUnavailable" :split="splitWith" />
             </NoteHeading>
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
+            <p v-if="activeDocument && checkpointStatus(activeDocument)" role="status">{{ checkpointStatus(activeDocument) }}</p>
             <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
               ref="primaryEditor" id="source-draft" :binding="primaryBinding"
               :draft="draft" :source="source" :external="external" :dirty="dirty"
@@ -649,7 +706,10 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               <button v-if="selectedPath !== null" class="control" type="button"
                 :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="retry(selectedPath)">Retry note</button>
             </div>
-            <template v-else-if="note">
+            <template v-else-if="note && activeDocument">
+              <DraftRecovery v-if="hasRecovery(note)" :busy="activeDocument.recovering || choosing"
+                :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(activeDocument)"
+                @discard="discardRecovery(activeDocument)" />
               <div class="modes" role="group" aria-label="Note view">
                 <button class="control" type="button" :aria-pressed="mode === 'read'" :aria-disabled="choosing || !!draft" :disabled="!!draft"
                   @click="setMode('read', $event)">Read</button>
@@ -695,6 +755,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 ref="besideEditButton" @click="edit(true)">Edit Source</button>
             </div>
             <p v-if="besideDocument?.status" role="status">{{ besideDocument.status }}</p>
+            <p v-if="besideDocument && checkpointStatus(besideDocument)" role="status">{{ checkpointStatus(besideDocument) }}</p>
             <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
               ref="besideEditor" id="beside-source-draft" :binding="besideBinding"
               :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
@@ -706,6 +767,9 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               <button type="button" class="control" @click="openBeside(besidePath)">Retry beside note</button>
             </div>
             <template v-else-if="besideDocument?.note">
+              <DraftRecovery v-if="hasRecovery(besideDocument.note)" :busy="besideDocument.recovering || choosing"
+                :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(besideDocument, true)"
+                @discard="discardRecovery(besideDocument)" />
               <p v-if="!canEditBeside" class="muted">This view is read-only.</p>
               <NoteReader :content="besideDocument.note.content" mode="read" />
             </template>
@@ -715,4 +779,6 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
       </section>
     </div>
   </main>
+  <NewNoteDialog v-if="newNoteOpen && notebook" :session="notebook.session" :folder="folderPath ?? ''"
+    :next-order="nextReadOrder" @close="closeNewNote" @created="acceptNewNote" />
 </template>

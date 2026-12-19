@@ -54,6 +54,8 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
       tag, text, children: [], props: {},
       ownerDocument: document,
       get clientWidth() { return viewport; },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
       setPointerCapture(id) { captured = id; },
       hasPointerCapture(id) { return captured === id; },
       releasePointerCapture() { captured = undefined; },
