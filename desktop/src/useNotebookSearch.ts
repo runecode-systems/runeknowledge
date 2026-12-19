@@ -9,11 +9,11 @@ interface SearchWorkspace {
   nextReadOrder: () => number;
   clearNote: () => void;
   prepareSource: (path: string) => void;
-  acceptSource: (note: Note) => void;
+  acceptSource: (note: Note, mode: "read" | "source") => void;
   invalidateNotebook: () => Promise<void>;
   getScroll: () => number;
   setScroll: (scroll: number) => void;
-  focusSource: () => void;
+  focusSource: (hasLine: boolean) => void;
   focusSelectedResult: () => void;
 }
 
@@ -99,6 +99,7 @@ export function useNotebookSearch(workspace: SearchWorkspace) {
       || workspace.session() !== current.session) return;
     workspace.prepareSource(hit.path);
     const { session, generation } = current;
+    const line = hit.kind === "body" ? hit.line : null;
     const request = workspace.beginRead();
     const isCurrent = () => request === workspace.readRequest() && results.value === current
       && workspace.session() === session;
@@ -111,14 +112,15 @@ export function useNotebookSearch(workspace: SearchWorkspace) {
       const reply = await showSource(session, generation, ordinal, workspace.nextReadOrder());
       if (!isCurrent()) return;
       if (reply.session !== session || reply.generation !== generation || reply.ordinal !== ordinal
-        || reply.path !== hit.path || reply.line !== hit.line) throw new Error("Unexpected source");
-      workspace.acceptSource(reply);
+        || reply.path !== hit.path || reply.line !== line) throw new Error("Unexpected source");
+      workspace.acceptSource(reply, line === null ? "read" : "source");
       resultsVisible.value = false;
-      const match = { line: hit.line, phrase: current.phrase };
+      const match = line === null ? null : { line, phrase: current.phrase };
       sourceMatch.value = match;
       await nextTick();
       if (isCurrent() && !workspace.navigationBlocked() && sourceMatch.value === match) {
-        workspace.focusSource();
+        if (line === null) workspace.setScroll(0);
+        workspace.focusSource(line !== null);
       }
     } catch (error) {
       if (!isCurrent()) return;

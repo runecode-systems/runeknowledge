@@ -4,13 +4,13 @@ import { readFileSync } from "node:fs";
 import { nextTick } from "vue";
 import { renderedText, mount, selection } from "./renderer-harness.mjs";
 
-const hit = (path, line, excerpt = "Friday <script>") => ({ path, line, excerpt });
+const hit = (path, line, excerpt = "Friday <script>") => ({ kind: "body", path, line, excerpt });
 const searchReply = (call, hits, flags = {}) => ({
   session: call.args.session, generation: call.args.order, hits,
   incomplete: false, truncated: false, ...flags,
 });
 const sourceReply = (call, row, content, revision = null) => ({
-  ...call.args, path: row.path, line: row.line, content, revision, sameBase: false,
+  ...call.args, path: row.path, line: row.line ?? null, content, revision, sameBase: false,
 });
 const sourceLabel = row => `Show source: ${row.path}, line ${row.line}`;
 
@@ -464,4 +464,51 @@ test("verified literal marks survive view toggles and preserve preview blocks an
     await toggle("Read");
     assert.equal(marks().length, 0);
   }
+});
+
+test("filename and folder rows verify exact notes without line markers and restore results", async t => {
+  const ui = mount("Linux x86_64");
+  t.after(() => ui.unmount());
+  const path = "Match/e\u0301.md";
+  const filename = "Other/Match.md";
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", [path, filename]));
+  await picking;
+  const searching = ui.submitSearch("Match");
+  const search = ui.calls.shift();
+  const folder = { path, kind: "folder" };
+  const file = { path: filename, kind: "filename" };
+  search.resolve(searchReply(search, [folder, file]));
+  await searching;
+  const button = row => ui.button(`Open note: ${row.path}`);
+  for (const [row, badge] of [[folder, "Folder match"], [file, "Filename match"]]) {
+    const action = button(row);
+    const item = renderedText(action.parent);
+    assert.ok(item.includes(badge));
+    assert.ok(!item.includes("Line"));
+    const reader = ui.nodes().find(node => node.props["aria-label"] === "Note contents");
+    reader.scrollTop = 720;
+    const opening = action.props.onClick();
+    const read = ui.calls.shift();
+    assert.equal(read.command, "show_source");
+    assert.equal(read.args.session, "1");
+    assert.equal(read.args.generation, search.args.order);
+    assert.equal(read.args.ordinal, row === folder ? 0 : 1);
+    const content = "# Verified Match";
+    read.resolve(sourceReply(read, row, content, "editable"));
+    await opening;
+    assert.equal(ui.focused, reader);
+    assert.equal(reader.scrollTop, 0);
+    assert.ok(ui.nodes().some(node => node.props.role === "heading" && renderedText(node) === "Verified Match"));
+    assert.ok(ui.nodes().every(node => node.tag !== "mark" && !("data-source-line" in node.props)));
+    await ui.button("Back to results").props.onClick();
+    assert.equal(ui.focused, button(row));
+    assert.equal(reader.scrollTop, 720);
+  }
+
+  const stale = button(folder).props.onClick();
+  ui.calls.shift().reject("source_changed");
+  await stale;
+  assert.ok(ui.nodes().some(node => node.props.role === "alert" && node.text.includes("source changed")));
+  assert.ok(button(folder));
 });

@@ -37,10 +37,15 @@ export function saveNote(request: SaveRequest): Promise<Omit<SaveRequest, "sourc
   return invoke("save_note", { ...request });
 }
 
+export type SearchHit = { path: string } & (
+  { kind: "body"; line: number; excerpt: string }
+  | { kind: "filename" | "folder" }
+);
+
 export interface SearchResults {
   session: string;
   generation: number;
-  hits: { path: string; line: number; excerpt: string }[];
+  hits: SearchHit[];
   incomplete: boolean;
   truncated: boolean;
 }
@@ -50,7 +55,7 @@ export function searchNotebook(session: string, order: number, phrase: string): 
 }
 
 export function showSource(session: string, generation: number, ordinal: number, order: number):
-  Promise<Note & { generation: number; ordinal: number; line: number }> {
+  Promise<Note & { generation: number; ordinal: number; line: number | null }> {
   return invoke("show_source", { session, generation, ordinal, order });
 }
 

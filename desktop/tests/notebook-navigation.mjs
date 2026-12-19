@@ -344,7 +344,8 @@ test("empty and partial-empty selections, stale and mismatched reads, retry and 
 
 test("Notebook separator handles bounded pointer and keyboard resize and the stacked breakpoint", async t => {
   const ui = mount();
-  t.after(() => ui.unmount());
+  let mounted = true;
+  t.after(() => { if (mounted) ui.unmount(); });
   const picking = ui.button("Open Notebook").props.onClick();
   ui.calls.shift().resolve(selection("1", ["A/Note.md"]));
   await picking;
@@ -352,12 +353,18 @@ test("Notebook separator handles bounded pointer and keyboard resize and the sta
   await ui.button("Open folder A/").props.onClick();
   const location = ui.focused;
   assert.equal(renderedText(location), "A/");
-  const layout = () => ui.nodes().find(node => node.props.class === "notebook");
+  const layout = () => ui.nodes().find(node => node.props.class?.split(" ").includes("notebook"));
   const divider = () => ui.nodes().find(node => node.props.role === "separator");
   const values = () => ["min", "now", "max"].map(key => divider().props["aria-value" + key]);
-  const pointer = (handler, clientX, pointerId = 1) => divider().props[handler]({
-    currentTarget: divider(), pointerId, clientX, button: 0, isPrimary: true,
-  });
+  const dragging = () => layout().props.class.includes("sidebar-dragging");
+  const pointer = (handler, clientX, pointerId = 1, button = 0) => {
+    let prevented = false;
+    divider().props[handler]({
+      currentTarget: divider(), pointerId, clientX, button, isPrimary: true,
+      preventDefault() { prevented = true; },
+    });
+    return prevented;
+  };
   async function key(key) {
     let prevented = false;
     divider().props.onKeydown({ key, preventDefault() { prevented = true; } });
@@ -375,10 +382,14 @@ test("Notebook separator handles bounded pointer and keyboard resize and the sta
   assert.ok(divider().props["aria-label"]);
   assert.equal(divider().props.tabindex, "0");
 
-  pointer("onPointerdown", 283);
+  assert.equal(dragging(), false);
+  assert.equal(pointer("onPointerdown", 283, 1, 2), false);
+  assert.equal(pointer("onPointerdown", 283), true);
   assert.equal(divider().hasPointerCapture(1), true);
   pointer("onPointermove", 400, 2);
+  pointer("onPointercancel", 400, 2);
   await nextTick();
+  assert.equal(dragging(), true);
   assert.equal(values()[1], 281);
   pointer("onPointermove", 383);
   await nextTick();
@@ -388,6 +399,7 @@ test("Notebook separator handles bounded pointer and keyboard resize and the sta
   pointer("onPointermove", 0);
   await nextTick();
   assert.deepEqual(values(), [176, 720, 720]);
+  assert.equal(dragging(), false);
   assert.equal(divider().hasPointerCapture(1), false);
 
   pointer("onPointerdown", 720);
@@ -397,8 +409,11 @@ test("Notebook separator handles bounded pointer and keyboard resize and the sta
   pointer("onPointermove", 700);
   await nextTick();
   assert.equal(values()[1], 176);
+  assert.equal(dragging(), false);
   pointer("onPointerdown", 176);
   pointer("onPointerup", 176);
+  await nextTick();
+  assert.equal(dragging(), false);
   assert.equal(divider().hasPointerCapture(1), false);
 
   divider().focus();
@@ -418,10 +433,33 @@ test("Notebook separator handles bounded pointer and keyboard resize and the sta
   const handle = divider();
   await ui.resize(576);
   assert.equal(divider(), undefined);
+  assert.equal(dragging(), false);
   assert.equal(handle.hasPointerCapture(1), false);
   await ui.resize(820);
   assert.deepEqual(values(), [176, 192, 500]);
   assert.equal(renderedText(location), "A/");
   assert.ok(ui.nodes().includes(location));
   assert.equal(ui.calls.length, 0);
+
+  pointer("onPointerdown", 192);
+  await nextTick();
+  assert.equal(dragging(), true);
+  await ui.resize(840);
+  assert.equal(dragging(), false);
+  assert.equal(divider().hasPointerCapture(1), false);
+
+  pointer("onPointerdown", 192);
+  const replacedHandle = divider();
+  const replacing = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("2", ["New.md"]));
+  await replacing;
+  assert.notEqual(divider(), replacedHandle);
+  assert.equal(dragging(), false);
+  assert.equal(replacedHandle.hasPointerCapture(1), false);
+
+  pointer("onPointerdown", 192);
+  const unmountedHandle = divider();
+  ui.unmount();
+  mounted = false;
+  assert.equal(unmountedHandle.hasPointerCapture(1), false);
 });

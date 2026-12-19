@@ -107,7 +107,7 @@ function useKeyboardFocus(event: KeyboardEvent) {
 
 const notebookLayout = ref<HTMLElement | null>(null);
 const resize = useSidebarResize(notebookLayout, () => { keyboardFocus.value = true; });
-const { sidebarWidth } = resize;
+const { sidebarWidth, sidebarDragging } = resize;
 
 const invalidated = ref(false);
 const {
@@ -309,7 +309,11 @@ const searchState = useNotebookSearch({
   invalidateNotebook,
   getScroll: () => reader.value?.scrollTop ?? 0,
   setScroll(scroll) { if (reader.value) reader.value.scrollTop = scroll; },
-  focusSource() {
+  focusSource(hasLine) {
+    if (!hasLine) {
+      reader.value?.focus();
+      return;
+    }
     if (mode.value !== "source") return;
     const target = reader.value?.querySelector<HTMLElement>("[data-source-line]");
     target?.focus({ preventScroll: true });
@@ -319,7 +323,7 @@ const searchState = useNotebookSearch({
 });
 const { openingSource, resultsVisible, sourceMatch, resetSearch, cancelSource, leaveResults } = searchState;
 
-function acceptVerifiedNote(reply: Note) {
+function acceptVerifiedNote(reply: Note, view: "read" | "source") {
   if (selectedPath.value !== reply.path && activeDocument.value) {
     activeDocument.value.note = null;
     activeDocument.value.status = "";
@@ -329,7 +333,7 @@ function acceptVerifiedNote(reply: Note) {
   const doc = documentFor(reply.path);
   doc.note = reply;
   doc.status = "";
-  mode.value = "source";
+  mode.value = view;
 }
 
 const navigationBlocked = computed(() => choosing.value || hasDrafts.value || invalidated.value);
@@ -582,6 +586,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
       <p class="muted" role="status">{{ choosing ? 'Opening Notebook…' : 'Works offline' }}</p>
     </div>
     <div v-else :key="notebook.session" ref="notebookLayout" class="notebook"
+      :class="{ 'sidebar-dragging': sidebarDragging }"
       :style="sidebarWidth === null ? undefined : { '--sidebar-width': sidebarWidth + 'px' }">
       <NotebookSidebar ref="sidebar" :notebook="notebook" :folders="folders" :folder-path="folderPath"
         :selected-path="selectedPath" :has-draft="!!draft" :note-switch-hint="noteSwitchHint"

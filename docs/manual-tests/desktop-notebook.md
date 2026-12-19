@@ -183,8 +183,11 @@ dark modes and with forced colors where the WebView supports them.
    Notebook width. Drag from either side of its boundary and move beyond
    both limits. Verify the sidebar stops at 11rem and leaves at least 20rem
    for reading. Release away from the boundary and move the pointer again
-   to confirm the width stops changing. Where the device can cancel a
-   pointer gesture, interrupt a drag and verify the width stops changing.
+   to confirm the width stops changing. Drag across note text in Read and
+   Source and verify the drag does not select it. Release and select text
+   normally. Where the device can cancel a pointer gesture, interrupt a drag
+   and verify resizing stops and text selection works again. Repeat after
+   narrowing past the stacked breakpoint during a drag.
 3. Tab from the note list to the divider. Use Left and Right to resize,
    Home to reach the minimum, and End to reach the maximum. In the
    accessibility inspector, check for a vertical separator named
@@ -372,7 +375,7 @@ observed. Use Command on macOS and Ctrl on Fedora.
    disabled and the external comparison is still shown. Discard and start
    editing again. Undo should be unavailable in the new draft.
 
-## Literal search and Show source
+## Search note text, filenames and folders
 
 Run on Fedora and macOS with the embedded desktop build and CLI from the same
 revision. Start with a fresh disposable copy of `examples` as above. Add the
@@ -435,3 +438,28 @@ cp -R "$trial/Notebook" "$trial/Search baseline"
    against the fixture for the BOM, CRLF, standalone CR and missing final
    newline. Open that note from the sidebar and verify Source and Read have
    no remaining highlights.
+
+### Path matches
+
+Before opening a disposable Notebook, create these fixtures alongside its
+existing notes.
+
+```sh
+mkdir -p "$trial/Notebook/Search.[X]/Deep" "$trial/Notebook/Empty.[X]"
+printf 'Fictional entry\n' > "$trial/Notebook/Search.[X]/Deep/Note.md"
+printf 'Fictional entry\n' > "$trial/Notebook/Search.[X]/Deep/Search.[X].md"
+printf 'Search.[X] in the body\n' > "$trial/Notebook/Search.[X]/Body.md"
+```
+
+1. Search for `search.[x]` from a different folder. Expect a line result for
+   `Body.md`, a **Folder match** for `Deep/Note.md`, and a single **Filename
+   match** for `Deep/Search.[X].md`. Check the full relative paths. Searching
+   `Empty.[X]` returns no rows for the empty folder.
+2. Use **Open note** on each path row. Verify it opens the exact note in Read
+   view without a line marker or highlight, and **Back to results** restores
+   focus to the row. Use **Show source** on the body row to confirm the
+   normal line jump and highlight.
+3. Search again, then change a path result's contents in the disposable copy.
+   Its old **Open note** should report the changed source. Refresh the search
+   and reopen the result. Start a draft and verify Search and Back to results
+   are disabled until the draft is resolved.

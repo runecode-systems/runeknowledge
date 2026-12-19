@@ -102,6 +102,10 @@ main.has-notebook { overflow: hidden; }
   border-inline-end: 1px solid var(--border);
 }
 
+.notebook.sidebar-dragging, .notebook.sidebar-dragging * {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .sidebar-divider {
   position: absolute;
   grid-area: 1 / 1 / 2 / 2;

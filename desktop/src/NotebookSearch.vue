@@ -40,16 +40,18 @@ defineExpose({ focusSelectedResult });
       :disabled="navigationBlocked" @click="search(submittedQuery)">Search again</button>
     <template v-if="results">
       <p v-if="results.incomplete" role="status">Search incomplete. Some notes or matches could not be included.</p>
-      <p v-if="results.truncated" role="status">More matches exist. Search is limited to the first 50 matching lines.</p>
+      <p v-if="results.truncated" role="status">More matches exist. Search is limited to the first 50 matches.</p>
       <p v-if="!results.hits.length" role="status">{{ results.incomplete
         ? 'No matches could be shown.' : 'No matches in this Notebook.' }}</p>
-      <ol v-else ref="resultsList" class="search-results" aria-label="Matching source lines">
+      <ol v-else ref="resultsList" class="search-results" aria-label="Notebook search matches">
         <li v-for="(hit, ordinal) in results.hits" :key="ordinal">
-          <p class="path-label"><bdi>{{ hit.path }}</bdi> · Line {{ hit.line }}</p>
-          <p class="search-excerpt" dir="auto">{{ hit.excerpt }}</p>
+          <p class="path-label"><bdi>{{ hit.path }}</bdi> ·
+            {{ hit.kind === 'body' ? 'Line ' + hit.line : hit.kind === 'filename' ? 'Filename match' : 'Folder match' }}
+          </p>
+          <p v-if="hit.kind === 'body'" class="search-excerpt" dir="auto">{{ hit.excerpt }}</p>
           <button class="control" type="button" :aria-current="selectedResult === ordinal ? 'true' : undefined"
-            :aria-label="`Show source: ${hit.path}, line ${hit.line}`"
-            :disabled="navigationBlocked" @click="openSource(ordinal)">Show source</button>
+            :aria-label="hit.kind === 'body' ? `Show source: ${hit.path}, line ${hit.line}` : `Open note: ${hit.path}`"
+            :disabled="navigationBlocked" @click="openSource(ordinal)">{{ hit.kind === 'body' ? 'Show source' : 'Open note' }}</button>
         </li>
       </ol>
     </template>

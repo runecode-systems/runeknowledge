@@ -11,7 +11,9 @@ folders and direct notes. **Up** goes to the parent, and **Show containing
 folder** reveals the selected note's folder without reopening the note. Folder
 navigation uses the paths from the current Notebook inspection and preserves
 the open note, view and scroll position. Reopening a Notebook refreshes the
-listing and returns to **All notes**.
+listing and returns to **All notes**. Drag the divider to resize the sidebar
+without selecting note text. You can also Tab to the divider and resize with
+Left, Right, Home and End.
 
 **Read** previews headings, paragraphs, flat lists, quotes and fenced code. It displays inline
 syntax and frontmatter as text. Ambiguous blocks can fall back to a literal
@@ -19,16 +21,22 @@ preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 **Source** displays the original Markdown string as selectable text. Neither
 view opens links or loads embedded files.
 
-In 0.0.3, **Search this Notebook** scans the listed Markdown paths for a
-case-insensitive literal phrase. Desktop search and highlighting compare
+**Search this Notebook** matches Markdown contents, filenames (including the
+extension), and individual parent folder names within the listed paths.
+Desktop search and highlighting compare
 individual Unicode scalars using locale-independent lowercase mappings and
 preserve the original spelling. Punctuation and spaces are significant.
 Matching uses no normalization, locale-specific rules or full case folding
 (`ß` and `ss` are distinct). Ordinary CLI search remains case-sensitive, and
 indexed CLI search still uses SQLite `unicode61`.
 
-Results show relative paths, line numbers and excerpts. **Show source** verifies
-the file identity, metadata and full contents before jumping.
+Results are ordered by exact relative path, then by line, with up to 50 rows.
+Content matches show line numbers and excerpts. **Show source** jumps to the
+verified line and highlights the phrase. When a note has no content match,
+a matching filename or any matching parent folder produces one row. Filename
+takes precedence if both match. **Open note** opens the verified note in Read
+view. Folder matches return listed descendant notes, so empty folders produce
+no rows. Both actions verify file identity, metadata and full contents.
 **Back to results** restores the previous query and results. Use
 **Search again** after a source change and reopen to include newly added paths.
 The desktop scan bounds individual reads to 8 MiB, total input to 128 MiB

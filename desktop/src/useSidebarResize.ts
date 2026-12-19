@@ -1,7 +1,8 @@
-import { computed, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
+import { computed, onMounted, onBeforeUnmount, ref, watch, type Ref } from "vue";
 
 export function useSidebarResize(notebookLayout: Ref<HTMLElement | null>, useKeyboardFocus: () => void) {
   const stacked = ref(false);
+  const sidebarDragging = ref(false);
   const sidebarWidth = ref<number | null>(null);
   const sidebarMin = ref(176);
   const sidebarMax = ref(176);
@@ -17,16 +18,15 @@ export function useSidebarResize(notebookLayout: Ref<HTMLElement | null>, useKey
     if (!drag || (event && event.pointerId !== drag.pointer)) return;
     const { handle, pointer } = drag;
     drag = null;
+    sidebarDragging.value = false;
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
   }
 
   function measureSidebar() {
+    stopSidebarDrag();
     const layout = notebookLayout.value;
     stacked.value = window.matchMedia("(max-width: 36rem)").matches;
-    if (!layout || stacked.value) {
-      stopSidebarDrag();
-      return;
-    }
+    if (!layout || stacked.value) return;
     const rem = parseFloat(window.getComputedStyle(layout.ownerDocument.documentElement).fontSize);
     const available = layout.clientWidth;
     sidebarMin.value = Math.ceil(11 * rem);
@@ -35,16 +35,16 @@ export function useSidebarResize(notebookLayout: Ref<HTMLElement | null>, useKey
     if (sidebarWidth.value !== null) resizeSidebar(sidebarWidth.value);
   }
 
-  watch(notebookLayout, () => {
-    stopSidebarDrag();
-    measureSidebar();
-  }, { flush: "post" });
+  watch(notebookLayout, measureSidebar, { flush: "post" });
 
   function startSidebarDrag(event: PointerEvent) {
     if (stacked.value || drag || !event.isPrimary || event.button !== 0) return;
     const handle = event.currentTarget as HTMLElement;
     handle.setPointerCapture(event.pointerId);
+    // Block WebView selection from starting at the separator.
+    event.preventDefault();
     drag = { handle, pointer: event.pointerId, x: event.clientX, width: sidebarCurrent.value };
+    sidebarDragging.value = true;
   }
 
   function moveSidebarDrag(event: PointerEvent) {
@@ -73,13 +73,13 @@ export function useSidebarResize(notebookLayout: Ref<HTMLElement | null>, useKey
     measureSidebar();
   });
 
-  onUnmounted(() => {
+  onBeforeUnmount(() => {
     window.removeEventListener("resize", measureSidebar);
     stopSidebarDrag();
   });
 
   return {
-    sidebarWidth, stacked, sidebarMin, sidebarMax, sidebarCurrent,
+    sidebarWidth, sidebarDragging, stacked, sidebarMin, sidebarMax, sidebarCurrent,
     startSidebarDrag, moveSidebarDrag, stopSidebarDrag, resizeSidebarWithKey,
   };
 }
