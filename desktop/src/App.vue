@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import DraftEditor from "./DraftEditor.vue";
 import NoteReader from "./NoteReader.vue";
 import { notebookFolders, pathGroups } from "./reader";
@@ -222,6 +224,28 @@ const saveStatus = computed(() => activeDocument.value?.status ?? "");
 const hasDrafts = computed(() => [...documents.values()].some(doc => doc.draft));
 const primaryEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
 const besideEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
+const menuReady = ref(false);
+let menuDisposed = false;
+let unlistenMenu: UnlistenFn | undefined;
+let menuGeneration = 0;
+let deliveredGeneration = 0;
+const menuTarget = computed(() => {
+  const editor = primaryEditor.value?.menuHistory ? primaryEditor.value : besideEditor.value;
+  const history = editor?.menuHistory;
+  return history ? { editor, history } : null;
+});
+
+function publishHistoryMenu(history: { undo: boolean; redo: boolean } | null) {
+  void invoke("set_markdown_history_menu", { generation: ++menuGeneration, history })
+    .catch(error => console.error("Could not update the macOS Edit menu", error));
+}
+
+// Synchronous invalidation also covers a blur/refocus or a blocked/unblocked
+// transition within the same Vue render tick.
+watch(() => menuReady.value ? menuTarget.value : undefined, (target, previous) => {
+  if (target === undefined || (target === null && previous === undefined)) return;
+  publishHistoryMenu(target ? { undo: !!target.history.undo, redo: !!target.history.redo } : null);
+}, { flush: "sync" });
 const besidePane = ref<HTMLElement | null>(null);
 const besideEditButton = ref<HTMLButtonElement | null>(null);
 const editor = computed(() => primaryEditor.value?.field);
@@ -524,9 +548,31 @@ onMounted(() => {
   window.addEventListener("resize", measureSidebar);
   measureSidebar();
   openButton.value?.focus();
+  if (mac) {
+    void listen<{ generation: number; redo: boolean }>("markdown-history-menu", ({ payload }) => {
+      const { generation, redo } = payload;
+      const target = menuTarget.value;
+      if (!menuReady.value || generation !== menuGeneration || generation === deliveredGeneration
+        || !target?.history[redo ? "redo" : "undo"]) return;
+      deliveredGeneration = generation;
+      target.editor?.moveMenuHistory(redo);
+    }, { target: { kind: "WebviewWindow", label: "main" } }).then(unlisten => {
+      if (menuDisposed) void Promise.resolve(unlisten()).catch(() => {});
+      else {
+        unlistenMenu = unlisten;
+        menuReady.value = true;
+      }
+    }).catch(() => { /* Keep the native menu if listening is unavailable. */ });
+  }
 });
 
 onUnmounted(() => {
+  menuDisposed = true;
+  if (menuReady.value) {
+    menuReady.value = false;
+    publishHistoryMenu(null);
+    void Promise.resolve(unlistenMenu?.()).catch(() => {});
+  }
   window.removeEventListener("pointerdown", usePointerFocus, true);
   window.removeEventListener("keydown", useKeyboardFocus, true);
   window.removeEventListener("resize", measureSidebar);

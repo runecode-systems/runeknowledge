@@ -244,10 +244,12 @@ const renderedText = node => node.text + node.children.map(renderedText).join(""
 const macKeys = { metaKey: true, ctrlKey: false };
 const linuxKeys = { metaKey: false, ctrlKey: true };
 
-function mount(platform = "MacIntel") {
+function mount(platform = "MacIntel", nativeHistoryMenu = false) {
   Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: platform });
   const root = { children: [] };
   const calls = [];
+  const menuStates = [];
+  let deliverMenu;
   const listeners = new Map();
   const document = { documentElement: {}, get activeElement() { return focused; } };
   let viewport = 1040;
@@ -268,8 +270,10 @@ function mount(platform = "MacIntel") {
       hasPointerCapture(id) { return captured === id; },
       releasePointerCapture() { captured = undefined; },
       focus() {
-        if (focused !== this) focused?.props.onBlur?.();
+        const previous = focused;
+        if (previous !== this) previous?.props.onBlur?.();
         focused = this;
+        if (previous !== this) this.props.onFocus?.();
         let stopped = false;
         const event = { target: this, stopPropagation() { stopped = true; } };
         for (let target = this; target && !stopped; target = target.parent) {
@@ -339,16 +343,33 @@ function mount(platform = "MacIntel") {
       return { fontSize: "16px" };
     },
     __TAURI_INTERNALS__: {
+      transformCallback: nativeHistoryMenu ? callback => {
+        deliverMenu = callback;
+        return 1;
+      } : undefined,
       invoke(command, args) {
+        if (nativeHistoryMenu && command === "plugin:event|listen") {
+          assert.equal(args.event, "markdown-history-menu");
+          assert.deepEqual(args.target, { kind: "WebviewWindow", label: "main" });
+          return Promise.resolve(1);
+        }
+        if (nativeHistoryMenu && command === "plugin:event|unlisten") return Promise.resolve();
+        if (nativeHistoryMenu && command === "set_markdown_history_menu") {
+          menuStates.push(args);
+          return Promise.resolve();
+        }
         return new Promise((resolve, reject) => calls.push({ command, args, resolve, reject }));
       },
     },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
   };
   const app = createApp(App);
   app.mount(root);
   const nodes = () => [...descendants(root)];
   return {
     calls, nodes, dispatch, listeners,
+    menuStates,
+    menuAction(generation, redo = false) { deliverMenu({ payload: { generation, redo } }); },
     resize(width) { viewport = width; return dispatch("resize"); },
     submitSearch(phrase) {
       if (phrase !== undefined) {
@@ -1763,7 +1784,7 @@ test("nested draft previews inert source and keyboard Save stays bound to its ex
 });
 
 test("both split drafts stay editable and a delayed save cannot alter the byte-identical sibling", async t => {
-  const ui = mount();
+  const ui = mount("MacIntel", true);
   t.after(() => ui.unmount());
   const a = "A/Shared.md";
   const b = "A /Shared.md";
@@ -1797,6 +1818,7 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   const first = field("source-draft");
   const second = field("beside-source-draft");
   assert.ok(first && second);
+  assert.deepEqual(ui.menuStates.at(-1).history, { undo: false, redo: false });
   assert.equal(first.props.value, second.props.value);
   first.setSelectionRange(1, 3, "forward");
   first.scrollTop = 12;
@@ -1822,15 +1844,48 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   first.setSelectionRange(6, 6, "none");
   editInput(first, "insertText", "# Same!? 🧭\n\tKeep  ", 8);
   const aTyped = first.value;
+  const beforeFormat = ui.menuStates.at(-1).generation;
   first.setSelectionRange(2, 6, "forward");
   assert.equal(editorKey(first, "b", "KeyB"), true);
   const aFormatted = first.value;
+  ui.menuAction(beforeFormat);
+  assert.equal(first.value, aFormatted, "an intervening edit retires the prior menu state");
   second.focus();
   assert.equal(editorKey(second, "(", "Digit9", { shiftKey: true }), true);
   first.focus();
   await nextTick();
   const bFormatted = "- [ ] # Same 🧭\n\tKeep  ";
   assert.equal(second.value, bFormatted);
+
+  const primaryMenu = ui.menuStates.at(-1);
+  assert.deepEqual(primaryMenu?.history, { undo: true, redo: false });
+  ui.menuAction(primaryMenu.generation);
+  ui.menuAction(primaryMenu.generation);
+  assert.equal(first.value, aTyped, "a duplicated delivery undoes only one transaction");
+  assert.equal(second.value, bFormatted);
+  const redoMenu = ui.menuStates.at(-1);
+  assert.deepEqual(redoMenu.history, { undo: true, redo: true });
+  ui.menuAction(redoMenu.generation, true);
+  assert.equal(first.value, aFormatted);
+
+  const beforeSwitch = ui.menuStates.at(-1).generation;
+  second.focus();
+  ui.menuAction(beforeSwitch);
+  assert.equal(first.value, aFormatted);
+  assert.equal(second.value, bFormatted);
+  const besideMenu = ui.menuStates.at(-1);
+  ui.menuAction(besideMenu.generation);
+  assert.equal(second.value, aOriginal);
+  ui.menuAction(ui.menuStates.at(-1).generation, true);
+  assert.equal(second.value, bFormatted);
+  assert.equal(first.value, aFormatted);
+  const beforeBlur = ui.menuStates.at(-1).generation;
+  control(beside, "Commands").focus();
+  assert.equal(ui.menuStates.at(-1).history, null);
+  second.focus();
+  ui.menuAction(beforeBlur);
+  assert.equal(second.value, bFormatted, "refocusing the same textarea retires the old menu");
+  first.focus();
 
   for (const isTrusted of [false, true]) {
     const stale = historyInput(second, "historyUndo", { isTrusted });
@@ -1871,9 +1926,15 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   assert.deepEqual(save.args, {
     session: "1", path: a, revision: "a", source: "\uFEFF# 観測 🧭\r\n\tKeep  ",
   });
+  assert.deepEqual(ui.menuStates.at(-1).history, { undo: false, redo: false });
+  ui.menuAction(ui.menuStates.at(-1).generation);
+  assert.equal(first.value, "# 観測 🧭\n\tKeep  ");
   await selectTab(b);
   assert.ok(ui.focused === second);
   second.props.onCompositionstart();
+  assert.deepEqual(ui.menuStates.at(-1).history, { undo: false, redo: false });
+  ui.menuAction(ui.menuStates.at(-1).generation);
+  assert.equal(second.value, bFormatted);
   const bDraft = "# 左 e\u0301\n\tKeep  ";
   second.props.onInput({ target: { value: bDraft } });
   await ui.dispatch("keydown", { key: "s", ...macKeys });
@@ -1903,9 +1964,12 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   assert.equal(ui.protectClose(), true);
   assert.equal(ui.button("Open Notebook").props.disabled, true);
 
+  const beforeClose = ui.menuStates.at(-1).generation;
   await control(beside, "Close split").props.onClick();
   assert.ok(ui.focused === ui.button("Switch to " + b));
   assert.equal(field("beside-source-draft"), undefined);
+  assert.equal(ui.menuStates.at(-1).history, null);
+  ui.menuAction(beforeClose);
   assert.equal(ui.protectClose(), true);
   await ui.button("Open beside " + b).props.onClick();
   const restored = field("beside-source-draft");

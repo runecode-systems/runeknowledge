@@ -5,6 +5,8 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, webview::NewWi
 
 mod local_fs;
 #[cfg(target_os = "macos")]
+mod macos_history_menu;
+#[cfg(target_os = "macos")]
 mod macos_quit;
 mod notebook;
 
@@ -190,9 +192,15 @@ fn main() {
             search_notebook,
             show_source,
             save_note,
-            note_backlinks
+            note_backlinks,
+            #[cfg(target_os = "macos")]
+            macos_history_menu::set_markdown_history_menu
         ])
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = macos_history_menu::install(app.handle()) {
+                eprintln!("Could not install Markdown Edit menu history: {error}");
+            }
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("RuneKnowledge")
                 .inner_size(1040.0, 680.0)

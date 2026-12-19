@@ -23,7 +23,16 @@ const palette = ref<HTMLElement | null>(null);
 const open = ref(false);
 const blocked = computed(() => props.saving || props.recovering || binding.composing);
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
-defineExpose({ field });
+const fieldFocused = ref(false);
+const menuHistory = computed(() => {
+  if (!menuFocused() || !binding.current()) return null;
+  const writable = binding.writable() && !binding.composing;
+  return {
+    undo: writable ? binding.history.undo.at(-1) : undefined,
+    redo: writable ? binding.history.redo.at(-1) : undefined,
+  };
+});
+defineExpose({ field, menuHistory, moveMenuHistory });
 
 let beforeInput: EditorSelection | undefined;
 let nativeHistory: { type: string; selection: EditorSelection; addressed: boolean } | undefined;
@@ -38,6 +47,16 @@ function usable() {
 
 function addressed(event: Event) {
   return usable() && event.target === field.value && field.value!.ownerDocument.activeElement === field.value;
+}
+
+function menuFocused() {
+  const input = field.value;
+  return fieldFocused.value && !!input && input.ownerDocument.activeElement === input;
+}
+
+function blurField() {
+  fieldFocused.value = false;
+  breakInputRun();
 }
 
 function selection(): EditorSelection {
@@ -143,6 +162,10 @@ function moveHistory(redo: boolean, focus = false) {
   binding.history[to] = [...binding.history[to], edit];
   binding.update(after);
   restore(after, focus);
+}
+
+function moveMenuHistory(redo: boolean) {
+  if (menuFocused()) moveHistory(redo);
 }
 
 function isHistory(event: InputEvent) {
@@ -326,7 +349,8 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         <textarea :id="id" ref="field" :value="binding.text"
           :readonly="saving || recovering" spellcheck="false" autocapitalize="off" autocomplete="off"
           @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
-          @compositionend="endComposition" @blur="breakInputRun" @pointerdown="breakInputRun" />
+          @compositionend="endComposition" @focus="fieldFocused = true" @blur="blurField"
+          @pointerdown="breakInputRun" />
       </div>
       <section class="side-preview" aria-label="Live preview">
         <h3>Live preview</h3>
