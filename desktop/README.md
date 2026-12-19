@@ -21,8 +21,9 @@ preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 **Source** displays the original Markdown string as selectable text. Neither
 view opens links or loads embedded files.
 
-**Search this Notebook** matches Markdown contents, filenames (including the
-extension), and individual parent folder names within the listed paths.
+**Search this Notebook** sits above the note panes and matches Markdown
+contents, filenames (including the extension), and individual parent folder
+names within the listed paths.
 Desktop search and highlighting compare
 individual Unicode scalars using locale-independent lowercase mappings and
 preserve the original spelling. Punctuation and spaces are significant.
@@ -46,8 +47,8 @@ Open notes appear as tabs labeled with their full Notebook-relative paths.
 Switching notes preserves each open draft, including a draft awaiting a Save
 reply or reread. A tab with an open draft is labeled and cannot be closed
 until you finish with the draft. Clean tabs normally reread on selection.
-Open two notes, then choose **Open beside** on the background tab to show
-both at once. Each pane has its own **Edit Source**, live preview, and **Save**
+Choose **⋯ → Split** on the current note and find the note you want to open
+beside it. Each pane has its own **Edit Source**, live preview, and **Save**
 controls. Command+S on macOS or Ctrl+S on Linux saves the focused editor.
 Selecting the tab for the note already beside you focuses that pane.
 **Close split** leaves its tab and any draft open so you can resume editing.

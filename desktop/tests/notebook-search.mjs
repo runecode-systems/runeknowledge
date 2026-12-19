@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { nextTick } from "vue";
-import { renderedText, mount, selection } from "./renderer-harness.mjs";
+import { renderedText, mount, selection, splitChoice } from "./renderer-harness.mjs";
 
 const hit = (path, line, excerpt = "Friday <script>") => ({ kind: "body", path, line, excerpt });
 const searchReply = (call, hits, flags = {}) => ({
@@ -13,6 +13,56 @@ const sourceReply = (call, row, content, revision = null) => ({
   ...call.args, path: row.path, line: row.line ?? null, content, revision, sameBase: false,
 });
 const sourceLabel = row => `Show source: ${row.path}, line ${row.line}`;
+
+test("one Notebook search sits above both panes and tabs have only switch and close actions", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const [primary, beside] = ["A.md", "B.md"];
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("scope", [primary, beside]));
+  await picking;
+  const searchInputs = () => ui.nodes().filter(node => node.tag === "input" && node.props.type === "search");
+  const [input] = searchInputs();
+  const form = input.parent;
+  const column = form.parent;
+  assert.equal(column.props.class, "reading-column");
+  input.props.onInput({ target: { value: "Friday" } });
+
+  for (const path of [beside, primary]) {
+    const reading = ui.button(path).props.onClick();
+    ui.calls.shift().resolve({ session: "scope", path, content: "# Friday" });
+    await reading;
+  }
+  for (const path of [beside, primary]) {
+    const tab = ui.button("Switch to " + path).parent;
+    assert.deepEqual(tab.children.filter(node => node.tag === "button"),
+      [ui.button("Switch to " + path), ui.button("Close tab " + path)]);
+  }
+  const splitting = (await splitChoice(ui, primary, beside)).props.onClick();
+  ui.calls.shift().resolve({ session: "scope", path: beside, content: "# Friday" });
+  await splitting;
+  const panes = column.children.find(node => node.props.class === "note-split");
+  assert.ok(panes);
+  assert.deepEqual(panes.children.filter(node => node.tag !== "#comment").map(node => node.props.class),
+    ["active-note", "beside-note"]);
+  assert.ok(column.children.indexOf(form) < column.children.indexOf(panes));
+  assert.deepEqual(searchInputs(), [input]);
+  assert.equal(input.props.value, "Friday");
+
+  const searching = ui.submitSearch();
+  const call = ui.calls.shift();
+  assert.equal(call.command, "search_notebook");
+  assert.equal(call.args.session, "scope");
+  assert.equal(call.args.phrase, "Friday");
+  const row = hit(beside, 1);
+  call.resolve(searchReply(call, [row]));
+  await searching;
+  assert.ok(ui.button(sourceLabel(row)));
+  await ui.button("Close split").props.onClick();
+  assert.deepEqual(searchInputs(), [input]);
+  assert.equal(input.props.value, "Friday");
+  assert.ok(ui.button(sourceLabel(row)));
+});
 
 test("a retained containing-folder action leaves search focus in place in the same tick", async t => {
   const ui = mount();

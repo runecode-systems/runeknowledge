@@ -160,10 +160,11 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
     menuAction(generation, redo = false) { deliverMenu({ payload: { generation, redo } }); },
     resize(width) { viewport = width; return dispatch("resize"); },
     submitSearch(phrase) {
+      const input = nodes().find(node => node.props.id === "notebook-search");
       if (phrase !== undefined) {
-        nodes().find(node => node.tag === "input").props.onInput({ target: { value: phrase } });
+        input.props.onInput({ target: { value: phrase } });
       }
-      return nodes().find(node => node.tag === "form").props.onSubmit({ preventDefault() {} });
+      return input.parent.props.onSubmit({ preventDefault() {} });
     },
     protectClose() { return app._instance.exposed.protectClose(); },
     get focused() { return focused; },
@@ -183,6 +184,15 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
 const selection = (session, paths = [], diagnosticCount = 0) => ({
   session, paths, diagnosticCount, label: "Fictional Notebook",
 });
+
+async function splitChoice(ui, current, target) {
+  await ui.button("Actions for " + current).props.onClick();
+  await ui.button("Split").props.onClick();
+  const filter = ui.nodes().find(node => node.props.id === "split-note-filter");
+  filter.props.onInput({ target: { value: target } });
+  await nextTick();
+  return ui.button("Split with " + target);
+}
 
 async function editableNote(ui, content, otherPath = "B.md", folder) {
   const picking = ui.button("Open Notebook").props.onClick();
@@ -227,6 +237,6 @@ function editInput(field, inputType, value, caret, options = {}) {
 }
 
 export {
-  mount, selection, renderedText, editableNote,
+  mount, selection, renderedText, editableNote, splitChoice,
   macKeys, linuxKeys, editorKey, historyInput, editInput,
 };

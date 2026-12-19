@@ -307,6 +307,7 @@ let readOrder = 0;
 function nextReadOrder() { return ++readOrder; }
 
 const searchView = ref<InstanceType<typeof NotebookSearch> | null>(null);
+const searchInput = ref<HTMLInputElement | null>(null);
 const searchState = useNotebookSearch({
   session: () => notebook.value?.session,
   navigationBlocked: () => navigationBlocked.value,
@@ -332,9 +333,11 @@ const searchState = useNotebookSearch({
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
   },
-  focusSelectedResult: () => searchView.value?.focusSelectedResult(),
+  focusSelectedResult: () => {
+    if (!searchView.value?.focusSelectedResult()) searchInput.value?.focus({ preventScroll: true });
+  },
 });
-const { openingSource, resultsVisible, sourceMatch, resetSearch, cancelSource, leaveResults } = searchState;
+const { query, search, openingSource, resultsVisible, sourceMatch, resetSearch, cancelSource, leaveResults } = searchState;
 
 function acceptVerifiedNote(reply: Note, view: "read" | "source") {
   if (selectedPath.value !== reply.path && activeDocument.value) {
@@ -614,14 +617,18 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 :aria-current="(focusedPane === 'beside' ? besidePath : selectedPath) === path ? 'true' : undefined"
                 :aria-label="'Switch to ' + path" :aria-describedby="findDocument(path)?.draft ? 'draft-tab-hint' : undefined"
                 @click="open(path, true)"><bdi class="path-label">{{ path }}</bdi><span v-if="findDocument(path)?.draft"> (draft)</span></button>
-              <button v-if="path !== selectedPath && besidePath === null && !invalidated"
-                class="control" type="button" :disabled="choosing || composing || openingSource"
-                :aria-label="'Open beside ' + path" @click="openBeside(path)">Open beside</button>
               <button class="control" type="button" :disabled="choosing || composing || !!findDocument(path)?.draft"
                 :aria-label="'Close tab ' + path" @click="closeTab(path)">×</button>
             </div>
           </nav>
           <p v-if="closeBlocked" role="status">{{ closeHint(focusedPane === 'beside' ? besideDocument : activeDocument) }}</p>
+          <form class="notebook-search" @submit.prevent="search(query)">
+            <label for="notebook-search">Search this Notebook</label>
+            <input id="notebook-search" ref="searchInput" :value="query" type="search"
+              @input="query = ($event.target as HTMLInputElement).value"
+              :disabled="navigationBlocked" autocomplete="off" />
+            <button class="control" type="submit" :disabled="navigationBlocked">Search</button>
+          </form>
           <div :class="{ 'note-split': besidePath !== null }">
           <div class="active-note" :role="besidePath !== null && selectedPath !== null ? 'region' : undefined"
             :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'">

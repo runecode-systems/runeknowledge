@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { renderedText, mount, selection, editableNote, macKeys, linuxKeys, editorKey, historyInput, editInput } from "./renderer-harness.mjs";
+import { renderedText, mount, selection, editableNote, splitChoice, macKeys, linuxKeys, editorKey, historyInput, editInput } from "./renderer-harness.mjs";
 
 test("nested draft previews inert source and keyboard Save stays bound to its exact tab", async t => {
   const ui = mount();
@@ -113,8 +113,8 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   const choose = ui.button("Open Notebook").props.onClick();
   ui.calls.shift().resolve(selection("1", [a, b]));
   await choose;
-  async function load(label, path, revision) {
-    const opening = ui.button(label).props.onClick();
+  async function load(button, path, revision) {
+    const opening = button.props.onClick();
     const read = ui.calls.shift();
     assert.equal(read.command, "read_note");
     assert.equal(read.args.path, path);
@@ -122,9 +122,9 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
     await opening;
   }
 
-  await load(b, b, "b-old");
-  await load(a, a, "a");
-  await load("Open beside " + b, b, "b");
+  await load(ui.button(b), b, "b-old");
+  await load(ui.button(a), a, "a");
+  await load(await splitChoice(ui, a, b), b, "b");
   const primary = ui.nodes().find(node => node.props.class === "active-note");
   const beside = ui.nodes().find(node => node.props.class === "beside-note");
   const control = (pane, label) => ui.nodes().find(node => {
@@ -291,7 +291,7 @@ test("both split drafts stay editable and a delayed save cannot alter the byte-i
   assert.equal(ui.menuStates.at(-1).history, null);
   ui.menuAction(beforeClose);
   assert.equal(ui.protectClose(), true);
-  await ui.button("Open beside " + b).props.onClick();
+  await (await splitChoice(ui, a, b)).props.onClick();
   const restored = field("beside-source-draft");
   assert.ok(ui.focused === restored);
   assert.equal(restored.props.value, bDraft);
@@ -348,7 +348,7 @@ test("a closed split read cannot replace a later primary read of that tab", asyn
     await opening;
   }
 
-  const split = ui.button("Open beside " + b).props.onClick();
+  const split = (await splitChoice(ui, a, b)).props.onClick();
   const slow = ui.calls.shift();
   await nextTick();
   await ui.button("Close split").props.onClick();

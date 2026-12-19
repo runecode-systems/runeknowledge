@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { renderedText, mount, selection, editableNote } from "./renderer-harness.mjs";
+import { renderedText, mount, selection, editableNote, splitChoice } from "./renderer-harness.mjs";
 
 test("backlinks are scoped to a displayed note and stale replies cannot cross tabs", async t => {
   const ui = mount();
@@ -48,13 +48,16 @@ test("opening a backlink to the beside pane focuses its draft without rereading"
   ui.calls.shift().resolve(selection("1", [target, source]));
   await picking;
 
-  for (const [label, path] of [[source, source], [target, target], ["Open beside " + source, source]]) {
-    const opening = ui.button(label).props.onClick();
+  async function open(button, path) {
+    const opening = button.props.onClick();
     const read = ui.calls.shift();
     assert.equal(read.args.path, path);
     read.resolve({ session: "1", path, revision: path === source ? "source-rev" : null, content: "# Original" });
     await opening;
   }
+  await open(ui.button(source), source);
+  await open(ui.button(target), target);
+  await open(await splitChoice(ui, target, source), source);
   const lookup = ui.button("Find backlinks").props.onClick();
   ui.calls.shift().resolve({ session: "1", path: target, hits: [{ path: source, line: 3 }], truncated: false });
   await lookup;

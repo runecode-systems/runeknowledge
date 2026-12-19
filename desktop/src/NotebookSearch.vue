@@ -18,28 +18,20 @@ const props = defineProps<{
 }>();
 
 const {
-  query, submittedQuery, results, resultsVisible, searching, openingSource,
+  submittedQuery, results, resultsVisible, searching, openingSource,
   searchError, selectedResult, search, openSource, backToResults,
 } = props.state;
 const resultsList = ref<HTMLOListElement | null>(null);
-const searchInput = ref<HTMLInputElement | null>(null);
-
 function focusSelectedResult() {
   const button = resultsList.value?.querySelector<HTMLButtonElement>('[aria-current="true"]');
-  (button ?? searchInput.value)?.focus({ preventScroll: true });
+  button?.focus({ preventScroll: true });
+  return !!button;
 }
 
 defineExpose({ focusSelectedResult });
 </script>
 
 <template>
-  <form class="notebook-search" @submit.prevent="search(query)">
-    <label for="notebook-search">Search this Notebook</label>
-    <input id="notebook-search" ref="searchInput" :value="query" type="search"
-      @input="query = ($event.target as HTMLInputElement).value"
-      :disabled="navigationBlocked" autocomplete="off" />
-    <button class="control" type="submit" :disabled="navigationBlocked">Search</button>
-  </form>
   <button v-if="!resultsVisible && selectedResult !== null && results" class="control" type="button"
     :disabled="navigationBlocked" @click="backToResults">Back to results</button>
   <div v-if="resultsVisible">

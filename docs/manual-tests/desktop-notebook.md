@@ -260,8 +260,8 @@ printf '%s\n' "$notebook"
    scroll intact. Record separately if the save finished before you could
    switch focus. The Vue test forces this ordering with deferred IPC.
    Try window close and Notebook replacement with the other draft open.
-   Close the split, reopen it from the tab, and verify the other draft and
-   selection return. Repeat opening the split from **…**. Discard that
+   Close the split, reopen it through **… → Split**, and verify the other
+   draft and selection return. Discard that
    draft and compare the canonical bytes.
 
    ```sh
@@ -322,7 +322,9 @@ printf '%s\n' "$notebook"
    reopening and refresh backlinks. An incomplete scan must show the
    inspection error without publishing rows.
 8. Resize the window to check that live preview and the second pane stack
-   cleanly. Use Tab and Shift+Tab to reach both editors and the split
+   cleanly. In split view, verify there is one **Search this Notebook** above
+   both panes and that the pane headings align when side by side. Use Tab
+   and Shift+Tab to reach both editors and the split
    controls, and check focus visibility and the exact path announced by the
    screen reader. With a saved note, close a background tab, then the
    active tab. Verify the next remaining tab opens. Close the split and
