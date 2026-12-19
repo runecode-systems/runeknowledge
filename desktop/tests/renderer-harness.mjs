@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { createRenderer, markRaw, nextTick } from "vue";
+import { compileScript, parse } from "vue/compiler-sfc";
+
+// Compile the production components and exercise them using Vue's in-memory
+// renderer. Only the native invoke boundary is mocked.
+const moduleUrls = new Map();
+function rendererModule(specifier) {
+  if (!specifier.startsWith("./")) return import.meta.resolve(specifier);
+  const filename = specifier.slice(2) + (specifier.endsWith(".vue") ? "" : ".ts");
+  const url = new URL(`../src/${filename}`, import.meta.url);
+  if (moduleUrls.has(url.href)) return moduleUrls.get(url.href);
+  let source = readFileSync(url, "utf8");
+  if (filename.endsWith(".vue")) {
+    const { descriptor, errors } = parse(source, { filename });
+    assert.deepEqual(errors, []);
+    source = compileScript(descriptor, { id: filename, inlineTemplate: true }).content;
+  }
+  const js = stripTypeScriptTypes(source).replace(/from (['"])([^'"]+)\1/g, (_, quote, dependency) =>
+    `from ${JSON.stringify(rendererModule(dependency))}`);
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`;
+  moduleUrls.set(url.href, moduleUrl);
+  return moduleUrl;
+}
+
+const { default: App } = await import(rendererModule("./App.vue"));
+
+const renderedText = node => node.text + node.children.map(renderedText).join("");
+
+const macKeys = { metaKey: true, ctrlKey: false };
+const linuxKeys = { metaKey: false, ctrlKey: true };
+
+function mount(platform = "MacIntel", nativeHistoryMenu = false) {
+  Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: platform });
+  const root = { children: [] };
+  const calls = [];
+  const menuStates = [];
+  let deliverMenu;
+  const listeners = new Map();
+  const document = { documentElement: {}, get activeElement() { return focused; } };
+  let viewport = 1040;
+  let focused;
+  function* descendants(node) {
+    for (const child of node.children) {
+      yield child;
+      yield* descendants(child);
+    }
+  }
+  function node(tag, text = "") {
+    let captured;
+    return markRaw({
+      tag, text, children: [], props: {},
+      ownerDocument: document,
+      get clientWidth() { return viewport; },
+      setPointerCapture(id) { captured = id; },
+      hasPointerCapture(id) { return captured === id; },
+      releasePointerCapture() { captured = undefined; },
+      focus() {
+        const previous = focused;
+        if (previous !== this) previous?.props.onBlur?.();
+        focused = this;
+        if (previous !== this) this.props.onFocus?.();
+        let stopped = false;
+        const event = { target: this, stopPropagation() { stopped = true; } };
+        for (let target = this; target && !stopped; target = target.parent) {
+          if (typeof target.props?.onFocusin === "function") target.props.onFocusin(event);
+        }
+      },
+      setSelectionRange(start, end, direction) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+        this.selectionDirection = direction;
+      },
+      scrollIntoView(options) { this.revealOptions = options; },
+      contains(target) { return this === target || [...descendants(this)].includes(target); },
+      querySelectorAll(selector) {
+        assert.equal(selector, ".open-note > button:first-child");
+        return [...descendants(this)].filter(child => child.tag === "button"
+          && child.props["aria-label"]?.startsWith("Switch to "));
+      },
+      querySelector(selector) {
+        return [...descendants(this)].find(child => {
+          if (selector === "[data-source-line]") return "data-source-line" in child.props;
+          if (selector === '[aria-current="true"]') return child.props["aria-current"] === "true";
+          return child.tag === selector;
+        });
+      },
+    });
+  }
+  function remove(child) {
+    if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
+    child.parent = null;
+  }
+  const { createApp } = createRenderer({
+    createElement: nodeTag => node(nodeTag),
+    createText: text => node("#text", text),
+    createComment: () => node("#comment"),
+    setText: (target, text) => { target.text = text; },
+    setElementText: (target, text) => { target.text = text; target.children = []; },
+    patchProp(target, key, previous, value) {
+      target.props[key] = value;
+      if (target.tag === "textarea" && key === "value") target.value = value;
+    },
+    parentNode: child => child.parent,
+    nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1],
+    insert(child, parent, anchor) {
+      remove(child);
+      const position = anchor ? parent.children.indexOf(anchor) : parent.children.length;
+      parent.children.splice(position, 0, child);
+      child.parent = parent;
+    },
+    remove,
+  });
+  function dispatch(type, event = {}) {
+    listeners.get(type)?.callback(event);
+    return nextTick();
+  }
+  globalThis.window = {
+    addEventListener(type, callback, capture) { listeners.set(type, { callback, capture }); },
+    removeEventListener(type, callback, capture) {
+      assert.deepEqual(listeners.get(type), { callback, capture });
+      listeners.delete(type);
+    },
+    matchMedia(query) {
+      assert.equal(query, "(max-width: 36rem)");
+      return { matches: viewport <= 576 };
+    },
+    getComputedStyle(element) {
+      assert.equal(element, document.documentElement);
+      return { fontSize: "16px" };
+    },
+    __TAURI_INTERNALS__: {
+      transformCallback: nativeHistoryMenu ? callback => {
+        deliverMenu = callback;
+        return 1;
+      } : undefined,
+      invoke(command, args) {
+        if (nativeHistoryMenu && command === "plugin:event|listen") {
+          assert.equal(args.event, "markdown-history-menu");
+          assert.deepEqual(args.target, { kind: "WebviewWindow", label: "main" });
+          return Promise.resolve(1);
+        }
+        if (nativeHistoryMenu && command === "plugin:event|unlisten") return Promise.resolve();
+        if (nativeHistoryMenu && command === "set_markdown_history_menu") {
+          menuStates.push(args);
+          return Promise.resolve();
+        }
+        return new Promise((resolve, reject) => calls.push({ command, args, resolve, reject }));
+      },
+    },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+  };
+  const app = createApp(App);
+  app.mount(root);
+  const nodes = () => [...descendants(root)];
+  return {
+    calls, nodes, dispatch, listeners,
+    menuStates,
+    menuAction(generation, redo = false) { deliverMenu({ payload: { generation, redo } }); },
+    resize(width) { viewport = width; return dispatch("resize"); },
+    submitSearch(phrase) {
+      const input = nodes().find(node => node.props.id === "notebook-search");
+      if (phrase !== undefined) {
+        input.props.onInput({ target: { value: phrase } });
+      }
+      return input.parent.props.onSubmit({ preventDefault() {} });
+    },
+    protectClose() { return app._instance.exposed.protectClose(); },
+    get focused() { return focused; },
+    button(label) {
+      const button = nodes().find(n => n.tag === "button" && (n.props["aria-label"] ?? n.text) === label);
+      assert.ok(button, `missing button: ${label}`);
+      return button;
+    },
+    unmount() {
+      app.unmount();
+      delete globalThis.window;
+      assert.equal(listeners.size, 0);
+    },
+  };
+}
+
+const selection = (session, paths = [], diagnosticCount = 0) => ({
+  session, paths, diagnosticCount, label: "Fictional Notebook",
+});
+
+async function splitChoice(ui, current, target) {
+  await ui.button("Actions for " + current).props.onClick();
+  await ui.button("Split").props.onClick();
+  const filter = ui.nodes().find(node => node.props.id === "split-note-filter");
+  filter.props.onInput({ target: { value: target } });
+  await nextTick();
+  return ui.button("Split with " + target);
+}
+
+async function editableNote(ui, content, otherPath = "B.md", folder) {
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("1", ["A.md", otherPath]));
+  await picking;
+  const opening = ui.button("A.md").props.onClick();
+  ui.calls.shift().resolve({ session: "1", path: "A.md", revision: "first", content });
+  await opening;
+  if (folder) {
+    await ui.button("Browse folders").props.onClick();
+    await ui.button(`Open folder ${folder}/`).props.onClick();
+  }
+  await ui.button("Edit Source").props.onClick();
+  return ui.nodes().find(node => node.tag === "textarea");
+}
+
+function editorKey(field, key, code, options = {}) {
+  let prevented = false;
+  field.parent.parent.parent.props.onKeydown({
+    key, code, target: field, ...macKeys, shiftKey: false,
+    preventDefault() { prevented = true; }, ...options,
+  });
+  return prevented;
+}
+
+function historyInput(field, inputType, options = {}) {
+  const event = {
+    target: field, inputType, isTrusted: true, cancelable: true, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    ...options,
+  };
+  field.props.onBeforeinput(event);
+  return event;
+}
+
+function editInput(field, inputType, value, caret, options = {}) {
+  const event = { target: field, inputType, ...options };
+  field.props.onBeforeinput(event);
+  field.value = value;
+  field.setSelectionRange(caret, caret, "none");
+  field.props.onInput(event);
+}
+
+export {
+  mount, selection, renderedText, editableNote, splitChoice,
+  macKeys, linuxKeys, editorKey, historyInput, editInput,
+};

@@ -1,54 +1,396 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import NoteReader from "./NoteReader.vue";
+import {
+  appendTransaction, applyCommand, markdownCommands, replay, transaction,
+  type EditorBinding, type EditorSelection, type EditorState, type MarkdownCommand, type TextTransaction,
+} from "./markdown-edit";
 
-defineProps<{
+const props = defineProps<{
   id: string;
+  binding: EditorBinding;
   draft: { result?: string };
-  draftText: string;
   source: string | null;
   external: { content: string } | null;
   saving: boolean;
   recovering: boolean;
-  composing: boolean;
   dirty: boolean;
-  save: () => Promise<void>;
-  recover: () => Promise<void>;
-  discard: () => void;
 }>();
-defineEmits<{
-  input: [event: Event];
-  compositionstart: [];
-  compositionend: [event: CompositionEvent];
-}>();
+const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
-defineExpose({ field });
+const palette = ref<HTMLElement | null>(null);
+const paletteToggle = ref<HTMLButtonElement | null>(null);
+const open = ref(false);
+const enteringPalette = ref(false);
+const blocked = computed(() => props.saving || props.recovering || binding.composing);
+const commandsBlocked = computed(() => blocked.value || props.draft.result === "invalidated");
+const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
+const fieldFocused = ref(false);
+const menuHistory = computed(() => {
+  if (!menuFocused() || !binding.current()) return null;
+  const writable = binding.writable() && !binding.composing;
+  return {
+    undo: writable ? binding.history.undo.at(-1) : undefined,
+    redo: writable ? binding.history.redo.at(-1) : undefined,
+  };
+});
+defineExpose({ field, menuHistory, moveMenuHistory });
+
+let paletteEntry: EditorState | undefined;
+let beforeInput: EditorSelection | undefined;
+let nativeHistory: { type: string; selection: EditorSelection; addressed: boolean } | undefined;
+let group: { type: string; edit: TextTransaction; started: number } | undefined;
+let composition: {
+  before: EditorState; undo: TextTransaction[]; redo: TextTransaction[]; committed?: string;
+} | undefined;
+
+function usable() {
+  return !!field.value && binding.current();
+}
+
+function addressed(event: Event) {
+  return usable() && event.target === field.value && field.value!.ownerDocument.activeElement === field.value;
+}
+
+function menuFocused() {
+  const input = field.value;
+  return fieldFocused.value && !!input && input.ownerDocument.activeElement === input;
+}
+
+function focusField() {
+  paletteEntry = undefined;
+  fieldFocused.value = true;
+}
+
+function blurField() {
+  fieldFocused.value = false;
+  breakInputRun();
+}
+
+function selection(): EditorSelection {
+  const input = field.value!;
+  return {
+    start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0,
+    direction: input.selectionDirection ?? "none", scroll: input.scrollTop ?? 0,
+  };
+}
+
+function snapshot(): EditorState {
+  return { text: binding.text, selection: selection() };
+}
+
+function record(before: EditorState, after: EditorState, stacks = binding.history) {
+  const edit = transaction(before, after);
+  binding.history.undo = edit ? appendTransaction(stacks.undo, edit) : stacks.undo;
+  binding.history.redo = edit ? [] : stacks.redo;
+  binding.update(after);
+}
+
+function recordInput(before: EditorState, after: EditorState, type: string, captured: boolean) {
+  const { start, end } = before.selection;
+  const caret = after.selection.start;
+  const typing = type === "insertText" && caret > start;
+  const backward = type === "deleteContentBackward" && caret < start;
+  const forward = type === "deleteContentForward" && caret === start;
+  const offset = backward ? caret : start;
+  const removed = typing ? "" : before.text.slice(offset, backward ? start : start + before.text.length - after.text.length);
+  const inserted = typing ? after.text.slice(start, caret) : "";
+  const size = removed.length + inserted.length;
+  if (!captured || start !== end || caret !== after.selection.end || !(typing || backward || forward)
+    || !size || size > 128 || /[\r\n]/.test(removed + inserted)
+    || before.text.slice(0, offset) + inserted + before.text.slice(offset + removed.length) !== after.text) {
+    group = undefined;
+    record(before, after);
+    return;
+  }
+
+  const now = performance.now();
+  let edit = { start: offset, removed, inserted, before: before.selection, after: after.selection };
+  let undo = binding.history.undo;
+  let started = now;
+  // Anchor deltas at the caret so repeated characters still group at the edit location.
+  if (group?.type === type && group.edit === undo.at(-1) && now - group.started <= 750
+    && group.edit.after.start === start && group.edit.removed.length + group.edit.inserted.length + size <= 128) {
+    const previous = group.edit;
+    edit = {
+      start: backward ? offset : previous.start,
+      removed: backward ? removed + previous.removed : previous.removed + removed,
+      inserted: previous.inserted + inserted, before: previous.before, after: after.selection,
+    };
+    undo = undo.slice(0, -1);
+    started = group.started;
+  }
+  group = { type, edit, started };
+  binding.history.undo = appendTransaction(undo, edit);
+  binding.history.redo = [];
+  binding.update(after);
+}
+
+function breakInputRun() {
+  group = undefined;
+  beforeInput = undefined;
+  nativeHistory = undefined;
+  if (!binding.composing) composition = undefined;
+}
+
+function saveDraft() {
+  breakInputRun();
+  if (usable()) return binding.save();
+}
+
+function restore(state: EditorState, focus: boolean) {
+  const input = field.value!;
+  // Keep the selection current before a pane switch can capture it.
+  if (input.value !== state.text) input.value = state.text;
+  if (focus) input.focus({ preventScroll: true });
+  const { start, end, direction, scroll } = state.selection;
+  input.setSelectionRange(start, end, direction);
+  input.scrollTop = scroll;
+}
+
+function format(command: MarkdownCommand) {
+  if (!usable() || !binding.writable() || commandsBlocked.value) return;
+  breakInputRun();
+  const before = paletteState() ?? snapshot();
+  paletteEntry = undefined;
+  const after = applyCommand(command, before);
+  record(before, after);
+  restore(after, true);
+}
+
+function moveHistory(redo: boolean, focus = false) {
+  if (!usable() || !binding.writable() || binding.composing) return;
+  breakInputRun();
+  const from = redo ? "redo" : "undo";
+  const to = redo ? "undo" : "redo";
+  const edit = binding.history[from].at(-1);
+  if (!edit) return;
+  const after = replay(binding.text, edit, redo);
+  binding.history[from] = binding.history[from].slice(0, -1);
+  binding.history[to] = [...binding.history[to], edit];
+  binding.update(after);
+  restore(after, focus);
+}
+
+function moveMenuHistory(redo: boolean) {
+  if (menuFocused()) moveHistory(redo);
+}
+
+function isHistory(event: InputEvent) {
+  return event.inputType === "historyUndo" || event.inputType === "historyRedo";
+}
+
+function isComposition(event: InputEvent) {
+  return event.isComposing || event.inputType === "insertCompositionText"
+    || event.inputType === "insertFromComposition" || event.inputType === "deleteCompositionText";
+}
+
+function isLateCommit(event: InputEvent, text: string) {
+  if (event.inputType !== "insertText" || !composition?.committed) return false;
+  const { before, committed } = composition;
+  const { start, end } = before.selection;
+  return (event.data == null || event.data === committed)
+    && text === before.text.slice(0, start) + committed + before.text.slice(end);
+}
+
+function prepareInput(event: InputEvent) {
+  nativeHistory = undefined;
+  if (isHistory(event)) {
+    // WebKit can target the original edit's textarea even after focus moved.
+    const accepted = !event.defaultPrevented && event.isTrusted && addressed(event) && !binding.composing;
+    if (event.cancelable) {
+      event.preventDefault();
+      if (accepted) moveHistory(event.inputType === "historyRedo");
+    } else if (usable()) {
+      nativeHistory = { type: event.inputType, selection: selection(), addressed: accepted };
+    }
+    return;
+  }
+  if (usable()) beforeInput = selection();
+}
+
+function change(event: InputEvent) {
+  if (!usable()) return;
+  if (isHistory(event)) {
+    const pending = nativeHistory?.type === event.inputType ? nativeHistory : undefined;
+    nativeHistory = undefined;
+    if (pending?.addressed && event.isTrusted && addressed(event) && binding.writable() && !binding.composing) {
+      // Replace the native mutation before applying the draft transaction.
+      restore({ text: binding.text, selection: pending.selection }, false);
+      moveHistory(event.inputType === "historyRedo");
+    } else {
+      restore({ text: binding.text, selection: pending?.selection ?? selection() }, false);
+    }
+    return;
+  }
+  nativeHistory = undefined;
+  if (!binding.writable()) return;
+  const after = { text: (event.target as HTMLTextAreaElement).value, selection: selection() };
+  const captured = beforeInput !== undefined;
+  const before = { text: binding.text, selection: beforeInput ?? after.selection };
+  beforeInput = undefined;
+  if (binding.composing) {
+    binding.update(after);
+  } else if (composition && (isComposition(event) || isLateCommit(event, after.text))) {
+    // The commit can arrive as plain insertText after compositionend.
+    record(composition.before, after, composition);
+    if (!isComposition(event)) composition = undefined;
+  } else {
+    composition = undefined;
+    recordInput(before, after, event.inputType, captured);
+  }
+}
+
+function startComposition() {
+  if (!usable() || !binding.writable() || binding.composing) return;
+  breakInputRun();
+  composition = { before: snapshot(), ...binding.history };
+  binding.compose(true);
+}
+
+function endComposition(event: CompositionEvent) {
+  if (!usable() || !binding.composing || !composition) return;
+  const after = { text: (event.target as HTMLTextAreaElement).value, selection: selection() };
+  record(composition.before, after, composition);
+  composition.committed = event.data;
+  beforeInput = undefined;
+  binding.compose(false);
+}
+
+function keepFieldFocus(event: MouseEvent) {
+  // Cancel the button's focus transfer while leaving click activation intact.
+  if (event.button === 0 && menuFocused()) event.preventDefault();
+}
+
+async function togglePalette(focusCommands: boolean) {
+  if (!usable() || !binding.writable() || commandsBlocked.value) return;
+  if (open.value) {
+    closePalette();
+    return;
+  }
+  breakInputRun();
+  open.value = true;
+  enteringPalette.value = focusCommands;
+  if (!focusCommands) return;
+
+  const input = field.value!;
+  const active = input.ownerDocument.activeElement;
+  paletteEntry = snapshot();
+  await nextTick();
+  if (usable() && !commandsBlocked.value && open.value && enteringPalette.value
+    && input === field.value && input.ownerDocument.activeElement === active) {
+    palette.value?.querySelector("button")?.focus({ preventScroll: true });
+  }
+}
+
+function paletteState() {
+  return open.value && paletteEntry?.text === binding.text && !menuFocused() ? paletteEntry : undefined;
+}
+
+function closePalette() {
+  const state = paletteState();
+  open.value = false;
+  paletteEntry = undefined;
+  if (!usable()) return;
+  if (state) restore(state, true);
+  else field.value?.focus({ preventScroll: true });
+}
+
+function shortcut(event: KeyboardEvent) {
+  const key = event.key.toLowerCase();
+  const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const ime = event.isComposing || event.keyCode === 229 || binding.composing;
+  if (!ime) {
+    composition = undefined;
+    if (modifier || key === "tab" || key.startsWith("arrow") || ["home", "end", "pageup", "pagedown"].includes(key)) {
+      breakInputRun();
+    }
+  }
+  if (event.defaultPrevented) return;
+  if (open.value && !ime && key === "tab" && !event.ctrlKey && !event.metaKey && !event.altKey) enteringPalette.value = false;
+  if (!ime && key === "escape" && open.value && usable()) {
+    event.preventDefault();
+    closePalette();
+    return;
+  }
+  if (!modifier || event.altKey) return;
+  const inField = addressed(event);
+  if (!ime && key === "p" && event.shiftKey) {
+    const target = event.target as Node | null;
+    const inCommands = usable() && target === field.value!.ownerDocument.activeElement
+      && (target === paletteToggle.value || palette.value?.contains(target));
+    if (!inField && !inCommands) return;
+    event.preventDefault();
+    if (!event.repeat) void togglePalette(true);
+    return;
+  }
+  if (!inField) return;
+  if (key === "z" || (ime && event.keyCode === 229 && event.code === "KeyZ")) {
+    event.preventDefault();
+    if (!ime && !event.repeat) moveHistory(event.shiftKey);
+    return;
+  }
+  if (ime) return;
+  const command = markdownCommands.find(item => ("shift" in item)
+    ? event.shiftKey && item.key === event.code
+    : !event.shiftKey && item.shortcut.toLowerCase() === key);
+  if (!command) return;
+  event.preventDefault();
+  if (!event.repeat) format(command.id);
+}
+
+function keyShortcut(key: string) {
+  return `${mac ? "Meta" : "Control"}+${key}`;
+}
+
+function commandShortcut(command: (typeof markdownCommands)[number], aria: boolean) {
+  const key = ("shift" in command ? "Shift+" : "") + command.shortcut;
+  return aria ? keyShortcut(key) : `${mac ? "⌘" : "Ctrl+"}${key}`;
+}
 </script>
 
+
 <template>
-  <div class="source-editor">
+  <div class="source-editor" @keydown="shortcut">
     <div class="modes">
       <button class="primary" :class="{ 'is-pending': saving }" type="button"
-        :disabled="saving || recovering || composing || !!draft.result"
-        @click="save" aria-keyshortcuts="Meta+S Control+S">Save</button>
+        :disabled="saving || recovering || binding.composing || !!draft.result"
+        @click="saveDraft" :aria-keyshortcuts="keyShortcut('S')">Save</button>
       <button v-if="draft.result && draft.result !== 'invalidated'" class="control"
         :class="{ 'is-pending': recovering }" type="button"
-        :disabled="recovering || composing" @click="recover">Reread original note</button>
-      <button class="control" type="button" :disabled="saving || recovering || composing" @click="discard">
-        {{ draft.result || dirty || composing ? 'Discard changes' : 'Cancel' }}
+        :disabled="recovering || binding.composing" @click="usable() && binding.recover()">Reread original note</button>
+      <button class="control" type="button" :disabled="saving || recovering || binding.composing" @click="usable() && binding.discard()">
+        {{ draft.result || dirty || binding.composing ? 'Discard changes' : 'Cancel' }}
+      </button>
+      <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
+        :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
+        @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
+      <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
+        :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
+      <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
+        :aria-keyshortcuts="keyShortcut('Shift+Z')" @click="moveHistory(true, true)">Redo</button>
+    </div>
+    <div v-if="open" :id="id + '-commands'" ref="palette" class="markdown-commands"
+      :class="{ 'palette-entry': enteringPalette }"
+      role="group" aria-label="Markdown commands">
+      <button v-for="command in markdownCommands" :key="command.id" class="control"
+        type="button" :disabled="commandsBlocked" :aria-keyshortcuts="commandShortcut(command, true)"
+        @mousedown="keepFieldFocus" @click="format(command.id)">
+        {{ command.label }} <kbd aria-hidden="true">{{ commandShortcut(command, false) }}</kbd>
       </button>
     </div>
     <div class="edit-split">
       <div class="edit-source">
         <label :for="id">Markdown source</label>
-        <textarea :id="id" ref="field" :value="draftText"
+        <textarea :id="id" ref="field" :value="binding.text"
           :readonly="saving || recovering" spellcheck="false" autocapitalize="off" autocomplete="off"
-          @input="$emit('input', $event)" @compositionstart="$emit('compositionstart')"
-          @compositionend="$emit('compositionend', $event)" />
+          @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
+          @compositionend="endComposition" @focus="focusField" @blur="blurField"
+          @pointerdown="breakInputRun" />
       </div>
       <section class="side-preview" aria-label="Live preview">
         <h3>Live preview</h3>
-        <NoteReader :content="source ?? draftText" mode="read" />
+        <NoteReader :content="source ?? binding.text" mode="read" />
       </section>
     </div>
     <div v-if="external">

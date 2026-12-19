@@ -1,5 +1,5 @@
 use super::*;
-use runeknowledge::ListedSearch;
+use runeknowledge::{ListedMatch, ListedSearch};
 use std::fs::File;
 
 #[derive(Default)]
@@ -11,8 +11,16 @@ pub(super) struct SearchState {
 #[derive(Serialize)]
 pub(crate) struct SearchRow {
     path: String,
-    line: usize,
-    excerpt: String,
+    #[serde(flatten)]
+    matched: SearchMatch,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SearchMatch {
+    Body { line: usize, excerpt: String },
+    Filename,
+    Folder,
 }
 
 #[derive(Serialize)]
@@ -30,7 +38,7 @@ pub(crate) struct SourceReply {
     generation: u64,
     ordinal: usize,
     path: String,
-    line: usize,
+    line: Option<usize>,
     #[serde(flatten)]
     note: NoteRead,
 }
@@ -108,8 +116,14 @@ impl<F: NotebookFs<Identity = File>> Browser<F> {
                 .iter()
                 .map(|hit| SearchRow {
                     path: hit.path.clone(),
-                    line: hit.line,
-                    excerpt: hit.excerpt.clone(),
+                    matched: match &hit.matched {
+                        ListedMatch::Body { line, excerpt } => SearchMatch::Body {
+                            line: *line,
+                            excerpt: excerpt.clone(),
+                        },
+                        ListedMatch::Filename => SearchMatch::Filename,
+                        ListedMatch::Folder => SearchMatch::Folder,
+                    },
                 })
                 .collect(),
             incomplete: !notebook.complete || results.incomplete,
@@ -136,7 +150,7 @@ impl<F: NotebookFs<Identity = File>> Browser<F> {
                 .get(&hit.path)
                 .cloned()
                 .ok_or(Error::SearchExpired)?;
-            let (path, line) = (hit.path.clone(), hit.line);
+            let (path, line) = (hit.path.clone(), hit.matched.line());
             let request = Self::begin_read_locked(
                 &mut state,
                 session,
@@ -194,11 +208,16 @@ mod tests {
             results
                 .hits
                 .iter()
-                .map(|hit| (hit.path.as_str(), hit.line))
+                .map(|hit| match &hit.matched {
+                    SearchMatch::Body { line, .. } => (hit.path.as_str(), *line),
+                    _ => panic!("expected body match"),
+                })
                 .collect::<Vec<_>>(),
             [("A.md", 2), ("A.md", 3), ("B.md", 1)]
         );
-        assert_eq!(results.hits[1].excerpt, "Friday");
+        assert!(
+            matches!(&results.hits[1].matched, SearchMatch::Body { excerpt, .. } if excerpt == "Friday")
+        );
         assert_eq!(
             browser.save(session, "B.md", &read.revision.unwrap(), "Friday"),
             SaveOutcome::Unchanged
@@ -219,7 +238,7 @@ mod tests {
                 source.line,
                 source.note.content.as_str()
             ),
-            ("A.md", 3, "heading\r\nFriday\r\nFriday")
+            ("A.md", Some(3), "heading\r\nFriday\r\nFriday")
         );
         assert_eq!(
             browser.save(
@@ -284,6 +303,36 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("Log.md")).unwrap(),
             "another log"
+        );
+    }
+
+    #[test]
+    fn path_hits_use_the_verified_open_and_revoke_stale_results() {
+        let scratch = Scratch::new();
+        let root = &scratch.0;
+        fs::create_dir(root.join("Nested")).unwrap();
+        let path = "Nested/Log.md";
+        fs::write(root.join(path), "").unwrap();
+        let browser = Browser::new(LocalFs);
+        let selected = select(&browser, root);
+        let session = &selected.session;
+        let result = browser.search(session, 1, "nested").unwrap();
+        assert!(matches!(result.hits[0].matched, SearchMatch::Folder));
+        let source = browser.show_source(session, 1, 0, 1).unwrap();
+        assert_eq!(source.path, path);
+        assert_eq!(source.line, None);
+        assert!(source.note.revision.is_some());
+
+        let result = browser.search(session, 2, "log.md").unwrap();
+        assert!(matches!(result.hits[0].matched, SearchMatch::Filename));
+        assert_eq!(
+            browser.show_source(session, 1, 0, 2).err(),
+            Some(Error::SearchExpired)
+        );
+        fs::write(root.join(path), "changed").unwrap();
+        assert_eq!(
+            browser.show_source(session, 2, 0, 2).err(),
+            Some(Error::SourceChanged)
         );
     }
 

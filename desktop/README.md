@@ -11,7 +11,9 @@ folders and direct notes. **Up** goes to the parent, and **Show containing
 folder** reveals the selected note's folder without reopening the note. Folder
 navigation uses the paths from the current Notebook inspection and preserves
 the open note, view and scroll position. Reopening a Notebook refreshes the
-listing and returns to **All notes**.
+listing and returns to **All notes**. Drag the divider to resize the sidebar
+without selecting note text. You can also Tab to the divider and resize with
+Left, Right, Home and End.
 
 **Read** previews headings, paragraphs, flat lists, quotes and fenced code. It displays inline
 syntax and frontmatter as text. Ambiguous blocks can fall back to a literal
@@ -19,16 +21,23 @@ preview. Previews are bounded to 256 KiB of UTF-8, 4,000 lines and 2,000 blocks.
 **Source** displays the original Markdown string as selectable text. Neither
 view opens links or loads embedded files.
 
-In 0.0.3, **Search this Notebook** scans the listed Markdown paths for a
-case-insensitive literal phrase. Desktop search and highlighting compare
+**Search this Notebook** sits above the note panes and matches Markdown
+contents, filenames (including the extension), and individual parent folder
+names within the listed paths.
+Desktop search and highlighting compare
 individual Unicode scalars using locale-independent lowercase mappings and
 preserve the original spelling. Punctuation and spaces are significant.
 Matching uses no normalization, locale-specific rules or full case folding
 (`ß` and `ss` are distinct). Ordinary CLI search remains case-sensitive, and
 indexed CLI search still uses SQLite `unicode61`.
 
-Results show relative paths, line numbers and excerpts. **Show source** verifies
-the file identity, metadata and full contents before jumping.
+Results are ordered by exact relative path, then by line, with up to 50 rows.
+Content matches show line numbers and excerpts. **Show source** jumps to the
+verified line and highlights the phrase. When a note has no content match,
+a matching filename or any matching parent folder produces one row. Filename
+takes precedence if both match. **Open note** opens the verified note in Read
+view. Folder matches return listed descendant notes, so empty folders produce
+no rows. Both actions verify file identity, metadata and full contents.
 **Back to results** restores the previous query and results. Use
 **Search again** after a source change and reopen to include newly added paths.
 The desktop scan bounds individual reads to 8 MiB, total input to 128 MiB
@@ -38,8 +47,8 @@ Open notes appear as tabs labeled with their full Notebook-relative paths.
 Switching notes preserves each open draft, including a draft awaiting a Save
 reply or reread. A tab with an open draft is labeled and cannot be closed
 until you finish with the draft. Clean tabs normally reread on selection.
-Open two notes, then choose **Open beside** on the background tab to show
-both at once. Each pane has its own **Edit Source**, live preview, and **Save**
+Choose **⋯ → Split** on the current note and find the note you want to open
+beside it. Each pane has its own **Edit Source**, live preview, and **Save**
 controls. Command+S on macOS or Ctrl+S on Linux saves the focused editor.
 Selecting the tab for the note already beside you focuses that pane.
 **Close split** leaves its tab and any draft open so you can resume editing.
@@ -70,6 +79,30 @@ with the originating note when you switch away. The native adapter keeps up
 to 32 recent editing snapshots. A revision that has fallen out of this cache
 is rejected as stale. Reread the original and copy the draft before discarding
 it if you want to apply its edits to the new on-disk revision.
+
+In a source editor, **Commands** opens the Markdown palette. Use Command on
+macOS or Ctrl on Fedora with these keys.
+
+| Action | Keys |
+| --- | --- |
+| Open Commands | Shift+P |
+| Set or toggle headings 1–6 | 1–6 |
+| Bold | B |
+| Bullet list | Shift+8 |
+| Numbered list | Shift+7 |
+| Checklist | Shift+9 |
+| Link | K |
+| Fenced code block | Shift+C |
+| Undo / Redo | Z / Shift+Z |
+
+Use Tab and Shift+Tab in the palette, Enter or Space to apply a command,
+and Escape to return to the source selection. Each note keeps its own recent
+Undo and Redo steps while its draft is open, including across tab changes
+and split closure. A command or completed IME composition is one step.
+Short runs of typing or deletion are grouped into single steps.
+Finishing Save or discarding the draft clears its history. Undo and Redo
+affect the draft text and selection, and a save conflict still requires
+rereading or discarding the draft.
 
 Save preserves LF or uniform CRLF, the original UTF-8 BOM, and untouched
 whitespace. Mixed endings and
@@ -127,7 +160,7 @@ pkg-config --modversion webkit2gtk-4.1 wayland-client
 From `desktop/`, with the locked inputs available offline:
 
 ```sh
-npm ci --offline --no-audit --no-fund
+npm ci --offline --include=optional --no-audit --no-fund
 npm run check
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked --offline
@@ -141,8 +174,9 @@ from the repository root with `cargo build --locked --offline --bin rkn` and
 
 ## Verification
 
-With the existing desktop dependencies available, run the headless reader
-checks from `desktop/` using Node 26.
+With the existing desktop dependencies available, run the headless renderer
+checks from `desktop/` using Node 24 or later. Node 22.22.3 also works.
+`reader.test.mjs` loads all renderer workflow suites.
 
 ```sh
 node --test tests/reader.test.mjs

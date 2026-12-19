@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import DraftEditor from "./DraftEditor.vue";
 import NoteReader from "./NoteReader.vue";
-import { notebookFolders, pathGroups } from "./reader";
-import { noteBacklinks, type Backlinks, chooseNotebook, readNote, saveNote, searchNotebook, showSource, type Note, type Notebook, type SearchResults } from "./notebook";
+import NoteHeading from "./NoteHeading.vue";
+import NoteActions from "./NoteActions.vue";
+import NotebookSearch from "./NotebookSearch.vue";
+import { useNotebookSearch } from "./useNotebookSearch";
+import NotebookSidebar from "./NotebookSidebar.vue";
+import { notebookFolders, type FolderNavigation } from "./reader";
+import { useSidebarResize } from "./useSidebarResize";
+import { noteBacklinks, type Backlinks, chooseNotebook, readNote, type Note, type Notebook } from "./notebook";
 
-import { editableSource, exactSource } from "./source-edit";
+import { useNotebookDocuments, type EditorDocument } from "./useNotebookDocuments";
 
 const props = defineProps<{ closeGuardUnavailable?: boolean }>();
 const notebook = shallowRef<Notebook | null>(null);
@@ -21,11 +29,11 @@ function rememberTab(path: string) {
 }
 
 async function closeTab(path: string) {
-  if (choosing.value || composing.value || documents.get(path)?.draft) return;
+  if (choosing.value || composing.value || findDocument(path)?.draft) return;
   const index = tabs.value.indexOf(path);
   tabs.value = tabs.value.filter(tab => tab !== path);
   if (besidePath.value === path) closeSplit(false);
-  documents.delete(path);
+  removeDocument(path);
   const next = tabs.value[Math.min(index, tabs.value.length - 1)];
   if (selectedPath.value === path) {
     if (next === undefined) clearNote();
@@ -62,7 +70,7 @@ function resetBeside() {
 
 function clearTabs() {
   tabs.value = [];
-  documents.clear();
+  resetDocuments();
   invalidated.value = false;
   resetBeside();
 }
@@ -73,24 +81,23 @@ const notebookError = ref<"open" | "unavailable" | null>(null);
 const noteError = ref("");
 const mode = ref<"read" | "source">("read");
 const openButton = ref<HTMLButtonElement | null>(null);
-const notesNav = ref<HTMLElement | null>(null);
+const sidebar = ref<InstanceType<typeof NotebookSidebar> | null>(null);
 const reader = ref<HTMLElement | null>(null);
 const folderPath = ref<string | null>(null);
-const locationHeading = ref<HTMLElement | null>(null);
-const groups = computed(() => pathGroups(notebook.value?.paths ?? []));
 const folders = computed(() => notebookFolders(notebook.value?.paths ?? []));
-const folder = computed(() => folderPath.value === null ? undefined : folders.value.get(folderPath.value));
-const visibleGroups = computed(() => folder.value
-  ? [{ parent: folderPath.value, notes: folder.value.notes }]
-  : groups.value);
-const breadcrumbs = computed(() => selectedPath.value?.split("/") ?? []);
+const splitUnavailable = computed(() => choosing.value || composing.value || invalidated.value
+  || openingSource.value || resultsVisible.value || reading.value || besidePath.value !== null || (!note.value && !draft.value)
+  || (notebook.value?.paths.length ?? 0) < 2);
 
 const keyboardFocus = ref(false);
+const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 function usePointerFocus() { keyboardFocus.value = false; }
 function useKeyboardFocus(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
   const doc = focusedPane.value === "beside" ? besideDocument.value
     : focusedPane.value === "primary" ? activeDocument.value : undefined;
-  if (doc?.draft && event.key.toLowerCase() === "s" && (event.metaKey || event.ctrlKey)
+  const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (doc?.draft && event.key.toLowerCase() === "s" && modifier
     && !event.altKey && !event.shiftKey) {
     if (event.isComposing || event.keyCode === 229 || doc.composing) return;
     event.preventDefault();
@@ -103,128 +110,50 @@ function useKeyboardFocus(event: KeyboardEvent) {
 }
 
 const notebookLayout = ref<HTMLElement | null>(null);
-const stacked = ref(false);
-const sidebarWidth = ref<number | null>(null);
-const sidebarMin = ref(176);
-const sidebarMax = ref(176);
-const sidebarDefault = ref(176);
-const sidebarCurrent = computed(() => sidebarWidth.value ?? sidebarDefault.value);
-let drag: { handle: HTMLElement; pointer: number; x: number; width: number } | null = null;
+const resize = useSidebarResize(notebookLayout, () => { keyboardFocus.value = true; });
+const { sidebarWidth, sidebarDragging } = resize;
 
-function resizeSidebar(width: number) {
-  sidebarWidth.value = Math.max(sidebarMin.value, Math.min(sidebarMax.value, Math.round(width)));
-}
-
-function stopSidebarDrag(event?: PointerEvent) {
-  if (!drag || (event && event.pointerId !== drag.pointer)) return;
-  const { handle, pointer } = drag;
-  drag = null;
-  if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
-}
-
-function measureSidebar() {
-  const layout = notebookLayout.value;
-  stacked.value = window.matchMedia("(max-width: 36rem)").matches;
-  if (!layout || stacked.value) {
-    stopSidebarDrag();
-    return;
-  }
-  const rem = parseFloat(window.getComputedStyle(layout.ownerDocument.documentElement).fontSize);
-  const available = layout.clientWidth;
-  sidebarMin.value = Math.ceil(11 * rem);
-  sidebarMax.value = Math.max(sidebarMin.value, Math.floor(available - 20 * rem));
-  sidebarDefault.value = Math.max(sidebarMin.value, Math.round(available * .27));
-  if (sidebarWidth.value !== null) resizeSidebar(sidebarWidth.value);
-}
-
-watch(notebookLayout, () => {
-  stopSidebarDrag();
-  measureSidebar();
-}, { flush: "post" });
-
-function startSidebarDrag(event: PointerEvent) {
-  if (stacked.value || drag || !event.isPrimary || event.button !== 0) return;
-  const handle = event.currentTarget as HTMLElement;
-  handle.setPointerCapture(event.pointerId);
-  drag = { handle, pointer: event.pointerId, x: event.clientX, width: sidebarCurrent.value };
-}
-
-function moveSidebarDrag(event: PointerEvent) {
-  if (stacked.value || !drag || event.pointerId !== drag.pointer) return;
-  resizeSidebar(drag.width + event.clientX - drag.x);
-}
-
-function resizeSidebarWithKey(event: KeyboardEvent) {
-  if (stacked.value || drag) return;
-  const step = sidebarMin.value / 11;
-  let width: number;
-  switch (event.key) {
-    case "ArrowLeft": width = sidebarCurrent.value - step; break;
-    case "ArrowRight": width = sidebarCurrent.value + step; break;
-    case "Home": width = sidebarMin.value; break;
-    case "End": width = sidebarMax.value; break;
-    default: return;
-  }
-  event.preventDefault();
-  keyboardFocus.value = true;
-  resizeSidebar(width);
-}
-
-interface Draft {
-  session: string;
-  path: string;
-  revision: string;
-  original: string;
-  format: NonNullable<ReturnType<typeof editableSource>>;
-  submitted?: string;
-  result?: "stale" | "unknown" | "durability" | "committed" | "invalidated";
-}
-
-interface EditorDocument {
-  note: Note | null;
-  draft: Draft | null;
-  text: string;
-  composing: boolean;
-  saving: boolean;
-  recovering: boolean;
-  external: Note | null;
-  status: string;
-  selection?: { start: number; end: number; direction: "forward" | "backward" | "none"; scroll: number };
-}
-
-const documents = shallowReactive(new Map<string, EditorDocument>());
 const invalidated = ref(false);
+const {
+  documentFor, findDocument, removeDocument, resetDocuments, invalidateDocuments,
+  activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
+  closeBlocked, closeHint, protectClose, editorFormat, besideFormat, noteSwitchHint,
+  startEdit, primaryBinding, besideBinding, save, draftSource, isDirty, source, dirty,
+} = useNotebookDocuments(selectedPath, besidePath, {
+  nextReadOrder,
+  invalidateNotebook,
+  focusAfterEdit,
+  reopenAfterDiscard,
+});
+defineExpose({ protectClose });
 
-function documentFor(path: string) {
-  let current = documents.get(path);
-  if (!current) {
-    current = shallowReactive<EditorDocument>({
-      note: null, draft: null, text: "", composing: false, saving: false,
-      recovering: false, external: null, status: "",
-    });
-    documents.set(path, current);
-  }
-  return current;
-}
-
-const activeDocument = computed(() => selectedPath.value === null
-  ? undefined : documents.get(selectedPath.value));
-const note = computed(() => activeDocument.value?.note ?? null);
-const draft = computed(() => activeDocument.value?.draft ?? null);
-const draftText = computed(() => activeDocument.value?.text ?? "");
-const composing = computed(() => activeDocument.value?.composing ?? false);
-const saving = computed(() => activeDocument.value?.saving ?? false);
-const recovering = computed(() => activeDocument.value?.recovering ?? false);
-const external = computed(() => activeDocument.value?.external ?? null);
-const saveStatus = computed(() => activeDocument.value?.status ?? "");
-const hasDrafts = computed(() => [...documents.values()].some(doc => doc.draft));
 const primaryEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
 const besideEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
+const menuReady = ref(false);
+let menuDisposed = false;
+let unlistenMenu: UnlistenFn | undefined;
+let menuGeneration = 0;
+let deliveredGeneration = 0;
+const menuTarget = computed(() => {
+  const editor = primaryEditor.value?.menuHistory ? primaryEditor.value : besideEditor.value;
+  const history = editor?.menuHistory;
+  return history ? { editor, history } : null;
+});
+
+function publishHistoryMenu(history: { undo: boolean; redo: boolean } | null) {
+  void invoke("set_markdown_history_menu", { generation: ++menuGeneration, history })
+    .catch(error => console.error("Could not update the macOS Edit menu", error));
+}
+
+// Synchronous invalidation also covers a blur/refocus or a blocked/unblocked
+// transition within the same Vue render tick.
+watch(() => menuReady.value ? menuTarget.value : undefined, (target, previous) => {
+  if (target === undefined || (target === null && previous === undefined)) return;
+  publishHistoryMenu(target ? { undo: !!target.history.undo, redo: !!target.history.redo } : null);
+}, { flush: "sync" });
 const besidePane = ref<HTMLElement | null>(null);
 const besideEditButton = ref<HTMLButtonElement | null>(null);
 const editor = computed(() => primaryEditor.value?.field);
-const besideDocument = computed(() => besidePath.value === null ? undefined : documents.get(besidePath.value));
-
 function rememberSelection(doc: EditorDocument, field?: HTMLTextAreaElement | null) {
   if (doc.draft && field && typeof field.selectionStart === "number") {
     doc.selection = { start: field.selectionStart, end: field.selectionEnd,
@@ -244,16 +173,24 @@ function editorInFocus(doc: EditorDocument) {
     || (focusedPane.value === "beside" && besideDocument.value === doc);
 }
 
-// The beside pane holds an existing tab while Notebook navigation keeps its
+// The beside pane holds a listed note while Notebook navigation keeps its
 // own selection. A tab already bound here is focused instead of opened twice.
+function splitWith(path: string, current: string, listing: readonly string[]) {
+  if (!splitUnavailable.value && selectedPath.value === current && notebook.value?.paths === listing) {
+    return openBeside(path);
+  }
+}
+
 async function openBeside(path: string) {
-  const session = notebook.value?.session;
-  if (session === undefined || choosing.value || invalidated.value || path === selectedPath.value || openingSource.value
+  const origin = notebook.value;
+  if (!origin || !origin.paths.includes(path) || choosing.value || invalidated.value
+    || path === selectedPath.value || openingSource.value
     || (besidePath.value !== null && besidePath.value !== path) || besideReading.value) return;
+  const session = origin.session;
   const doc = documentFor(path);
   const request = ++besideRequest;
   const isCurrent = () => request === besideRequest && notebook.value?.session === session
-    && besidePath.value === path && documents.get(path) === doc;
+    && besidePath.value === path && findDocument(path) === doc;
   besidePath.value = path;
   besideError.value = false;
   focusedPane.value = "beside";
@@ -273,10 +210,11 @@ async function openBeside(path: string) {
   besideReading.value = true;
   void nextTick(focusBeside);
   try {
-    const result = await readNote(session, path, ++readOrder);
+    const result = await readNote(session, path, nextReadOrder());
     if (!isCurrent()) return;
     if (result.session !== session || result.path !== path) throw new Error("Unexpected note");
     doc.note = result;
+    rememberTab(path);
   } catch (error) {
     if (!isCurrent()) return;
     if (error === "notebook_changed" || error === "inactive_session") await invalidateNotebook();
@@ -285,47 +223,10 @@ async function openBeside(path: string) {
     if (isCurrent()) besideReading.value = false;
   }
 }
-const closeBlocked = ref(false);
 const editButton = ref<HTMLButtonElement | null>(null);
-const editorFormat = computed(() => note.value ? editableSource(note.value.content) : null);
-
-function draftSource(doc: EditorDocument) {
-  return doc.draft ? exactSource(doc.draft.format, doc.text) : null;
-}
-
-function isDirty(doc: EditorDocument) {
-  return doc.draft !== null && draftSource(doc) !== doc.draft.original;
-}
-
-const source = computed(() => activeDocument.value ? draftSource(activeDocument.value) : null);
-const dirty = computed(() => !!activeDocument.value && isDirty(activeDocument.value));
-const noteSwitchHint = computed(() => {
-  if (draft.value?.result) return "Your draft stays open. Review the save status before retrying.";
-  if (composing.value) return "Finish composition before switching notes.";
-  if (!dirty.value) return "You can switch notes and return to this draft.";
-  return "Your draft stays open when you switch notes.";
-});
-const closeHint = computed(() => {
-  const current = (focusedPane.value === "beside" ? besideDocument.value : activeDocument.value)?.draft;
-  if (!current) return "Switch to a tab with a draft to finish editing before closing.";
-  if (current.result === "invalidated") return "Copy any draft text you want to keep, then discard your draft before closing.";
-  if (current.result) return "Reread the original note or discard your draft before closing.";
-  return "Finish saving or discard your draft before closing.";
-});
 const canEdit = computed(() => !props.closeGuardUnavailable && !choosing.value && !reading.value
   && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
 
-function protectClose() {
-  if (![...documents.values()].some(doc => doc.draft?.result || isDirty(doc)
-    || doc.saving || doc.recovering || doc.composing)) return false;
-  closeBlocked.value = true;
-  return true;
-}
-
-defineExpose({ protectClose });
-
-const besideFormat = computed(() => besideDocument.value?.note
-  ? editableSource(besideDocument.value.note.content) : null);
 const canEditBeside = computed(() => !props.closeGuardUnavailable && !choosing.value && !invalidated.value
   && !besideReading.value && notebook.value?.diagnosticCount === 0
   && !!besideDocument.value?.note?.revision && besideFormat.value !== null);
@@ -337,37 +238,12 @@ async function edit(beside = false) {
   if (!doc || !(beside ? canEditBeside.value : canEdit.value) || !current?.revision || !format || doc.draft) return;
   focusedPane.value = beside ? "beside" : "primary";
   if (!beside) sourceMatch.value = null;
-  doc.draft = { session: current.session, path: current.path, revision: current.revision,
-    original: current.content, format };
-  doc.text = format.text;
-  doc.external = null;
-  doc.status = "";
+  startEdit(doc, current, current.revision, format);
   await nextTick();
   if (editorInFocus(doc)) (beside ? besideEditor.value?.field : editor.value)?.focus();
 }
 
-function changeSource(event: Event, doc = activeDocument.value) {
-  if (!doc?.draft || doc.saving || doc.recovering) return;
-  doc.text = (event.target as HTMLTextAreaElement).value;
-}
-
-function startComposition(doc = activeDocument.value) {
-  if (doc?.draft && !doc.saving && !doc.recovering) doc.composing = true;
-}
-
-function endComposition(event: CompositionEvent, doc = activeDocument.value) {
-  changeSource(event, doc);
-  if (doc) doc.composing = false;
-}
-
-function finishEdit(doc: EditorDocument, message: string) {
-  doc.draft = null;
-  doc.text = "";
-  doc.external = null;
-  doc.composing = false;
-  doc.selection = undefined;
-  doc.status = message;
-  if (!hasDrafts.value) closeBlocked.value = false;
+function focusAfterEdit(doc: EditorDocument) {
   const request = readRequest;
   if (!editorInFocus(doc)) return;
   void nextTick(() => {
@@ -379,19 +255,10 @@ function finishEdit(doc: EditorDocument, message: string) {
   });
 }
 
-function discard(doc = activeDocument.value) {
-  if (!doc?.draft || doc.saving || doc.recovering || doc.composing) return;
-  const path = doc.draft.path;
-  const unavailable = doc.draft.result === "invalidated";
-  if (doc.external) doc.note = doc.external;
-  else if (doc.draft.result) doc.note = null;
-  finishEdit(doc, "");
-  if (unavailable) {
-    documents.delete(path);
-    void invalidateNotebook();
-  } else if (!doc.note && doc === besideDocument.value) {
+function reopenAfterDiscard(doc: EditorDocument, path: string) {
+  if (doc === besideDocument.value) {
     void openBeside(path);
-  } else if (!doc.note) {
+  } else {
     clearNote();
     const request = readRequest;
     void nextTick(() => {
@@ -400,135 +267,91 @@ function discard(doc = activeDocument.value) {
   }
 }
 
-const acknowledgementTimeoutMs = 10_000;
-
-async function awaitAcknowledgement<T>(request: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([request, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Notebook acknowledgement timed out")), acknowledgementTimeoutMs);
-    })]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function save(doc = activeDocument.value) {
-  const current = doc?.draft;
-  if (!doc || !current || current.result || doc.saving || doc.recovering || doc.composing) return;
-  const submitted = draftSource(doc);
-  if (submitted === null) {
-    doc.status = "The draft contains an incomplete Unicode character. Correct it before saving.";
-    return;
-  }
-  const { session, path, revision } = current;
-  doc.saving = true;
-  doc.status = "Saving…";
-  let outcome;
-  try {
-    const reply = await awaitAcknowledgement(saveNote({ session, path, revision, source: submitted }));
-    if (reply.session === session && reply.path === path && reply.revision === revision) {
-      outcome = reply.outcome;
-    }
-  } catch {
-    // A lost acknowledgement does not establish whether rename occurred.
-  } finally {
-    doc.saving = false;
-  }
-  if (doc.draft !== current) return;
-  if (outcome === "unchanged") {
-    finishEdit(doc, "Unchanged.");
-    return;
-  }
-  if (outcome === "busy" || outcome === "precommit_failure") {
-    doc.status = outcome === "busy" ? "Notebook is busy. Try Save again."
-      : "Save failed before replacing the file. Try Save again.";
-    return;
-  }
-  const result = outcome === "committed" ? "committed"
-    : outcome === "committed_durability_unconfirmed" ? "durability"
-    : outcome === "invalidated" ? "invalidated"
-    : outcome === "stale" ? "stale" : "unknown";
-  doc.draft = { ...current, submitted, result };
-  if (result === "invalidated") void invalidateNotebook();
-  doc.status = result === "durability" ? "Replacement occurred. Durability is unconfirmed. Reread the file."
-    : result === "invalidated" ? "Notebook unavailable. You can copy your draft."
-    : result === "stale" ? "The original note changed. Reread it to compare with your draft."
-    : result === "committed" ? "Saved. Refreshing the note…"
-    : "The save outcome is unknown. Reread the original note before retrying.";
-  if (result === "committed") await recover(doc);
-}
-
-async function recover(doc = activeDocument.value) {
-  const current = doc?.draft;
-  if (!doc || !current?.result || current.result === "invalidated" || doc.saving || doc.recovering || doc.composing) return;
-  const { session, path, revision, original, submitted, result } = current;
-  const warning = result === "durability" ? "Durability is unconfirmed. " : "";
-  doc.recovering = true;
-  try {
-    const latest = await awaitAcknowledgement(readNote(session, path, ++readOrder, revision));
-    if (doc.draft !== current) return;
-    if (latest.session !== session || latest.path !== path) throw new Error("Unexpected note");
-    doc.external = latest;
-    if (result !== "stale" && latest.content === submitted && draftSource(doc) === submitted) {
-      doc.note = latest;
-      finishEdit(doc, warning + (result === "committed" ? "Saved." : "The intended content is present on disk."));
-    } else if ((result === "unknown" || result === "durability") && latest.content === original
-      && latest.sameBase && latest.revision) {
-      doc.note = latest;
-      doc.draft = { ...current, revision: latest.revision, submitted: undefined, result: undefined };
-      doc.external = null;
-      doc.status = warning + "The original note is still present. You can retry Save.";
-    } else {
-      doc.status = warning + "Review the current on-disk source alongside your draft.";
-    }
-  } catch (error) {
-    if (doc.draft !== current) return;
-    if (error === "notebook_changed" || error === "inactive_session") {
-      doc.draft = { ...current, result: "invalidated" };
-      void invalidateNotebook();
-      doc.status = warning + "Notebook unavailable. You can copy your draft.";
-      return;
-    }
-    doc.external = null;
-    doc.status = warning + (error === "picker_busy" ? "Notebook is busy. Reread again when it is ready."
-      : result === "committed" ? "Saved, but the note could not be refreshed."
-      : "Could not reread the original note. Your draft is still available.");
-  } finally {
-    doc.recovering = false;
-  }
-}
-
 onMounted(() => {
   window.addEventListener("pointerdown", usePointerFocus, true);
   window.addEventListener("keydown", useKeyboardFocus, true);
-  window.addEventListener("resize", measureSidebar);
-  measureSidebar();
   openButton.value?.focus();
+  if (mac) {
+    void listen<{ generation: number; redo: boolean }>("markdown-history-menu", ({ payload }) => {
+      const { generation, redo } = payload;
+      const target = menuTarget.value;
+      if (!menuReady.value || generation !== menuGeneration || generation === deliveredGeneration
+        || !target?.history[redo ? "redo" : "undo"]) return;
+      deliveredGeneration = generation;
+      target.editor?.moveMenuHistory(redo);
+    }, { target: { kind: "WebviewWindow", label: "main" } }).then(unlisten => {
+      if (menuDisposed) void Promise.resolve(unlisten()).catch(() => {});
+      else {
+        unlistenMenu = unlisten;
+        menuReady.value = true;
+      }
+    }).catch(() => { /* Keep the native menu if listening is unavailable. */ });
+  }
 });
 
 onUnmounted(() => {
+  menuDisposed = true;
+  if (menuReady.value) {
+    menuReady.value = false;
+    publishHistoryMenu(null);
+    void Promise.resolve(unlistenMenu?.()).catch(() => {});
+  }
   window.removeEventListener("pointerdown", usePointerFocus, true);
   window.removeEventListener("keydown", useKeyboardFocus, true);
-  window.removeEventListener("resize", measureSidebar);
-  stopSidebarDrag();
 });
 
 let chooseRequest = 0;
 let readRequest = 0;
 let readOrder = 0;
 
-const query = ref("");
-const submittedQuery = ref("");
-const results = shallowRef<(SearchResults & { phrase: string }) | null>(null);
-const resultsVisible = ref(false);
-const searching = ref(false);
-const openingSource = ref(false);
-const searchError = ref("");
-const selectedResult = ref<number | null>(null);
-const sourceMatch = shallowRef<{ line: number; phrase: string } | null>(null);
-const resultsList = ref<HTMLOListElement | null>(null);
+function nextReadOrder() { return ++readOrder; }
+
+const searchView = ref<InstanceType<typeof NotebookSearch> | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
+const searchState = useNotebookSearch({
+  session: () => notebook.value?.session,
+  navigationBlocked: () => navigationBlocked.value,
+  beginRead: () => ++readRequest,
+  readRequest: () => readRequest,
+  nextReadOrder,
+  clearNote,
+  prepareSource(path) {
+    if (path === besidePath.value) closeSplit(false);
+    focusedPane.value = "primary";
+  },
+  acceptSource: acceptVerifiedNote,
+  invalidateNotebook,
+  getScroll: () => reader.value?.scrollTop ?? 0,
+  setScroll(scroll) { if (reader.value) reader.value.scrollTop = scroll; },
+  focusSource(hasLine) {
+    if (!hasLine) {
+      reader.value?.focus();
+      return;
+    }
+    if (mode.value !== "source") return;
+    const target = reader.value?.querySelector<HTMLElement>("[data-source-line]");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  },
+  focusSelectedResult: () => {
+    if (!searchView.value?.focusSelectedResult()) searchInput.value?.focus({ preventScroll: true });
+  },
+});
+const { query, search, openingSource, resultsVisible, sourceMatch, resetSearch, cancelSource, leaveResults } = searchState;
+
+function acceptVerifiedNote(reply: Note, view: "read" | "source") {
+  if (selectedPath.value !== reply.path && activeDocument.value) {
+    activeDocument.value.note = null;
+    activeDocument.value.status = "";
+  }
+  selectedPath.value = reply.path;
+  rememberTab(reply.path);
+  const doc = documentFor(reply.path);
+  doc.note = reply;
+  doc.status = "";
+  mode.value = view;
+}
+
 const navigationBlocked = computed(() => choosing.value || hasDrafts.value || invalidated.value);
 let backlinkRequest = 0;
 const backlinks = shallowRef<Backlinks | null>(null);
@@ -566,40 +389,15 @@ async function findBacklinks() {
   }
 }
 
-let searchOrder = 0;
-let resultsScroll = 0;
-
-function resetSearch() {
-  ++searchOrder;
-  query.value = "";
-  submittedQuery.value = "";
-  results.value = null;
-  resultsVisible.value = false;
-  searching.value = false;
-  searchError.value = "";
-  selectedResult.value = null;
-  resultsScroll = 0;
-}
-
 async function invalidateNotebook() {
   invalidated.value = true;
   ++readRequest;
   resetSearch();
-  openingSource.value = false;
-  sourceMatch.value = null;
   ++besideRequest;
   besideReading.value = false;
   if (!besideDocument.value?.draft) resetBeside();
-  for (const [path, doc] of documents) {
-    if (!doc.draft) {
-      documents.delete(path);
-      continue;
-    }
-    doc.external = null;
-    doc.draft = { ...doc.draft, result: "invalidated" };
-    doc.status = "Notebook unavailable. You can copy your draft.";
-  }
-  tabs.value = tabs.value.filter(path => documents.has(path));
+  invalidateDocuments();
+  tabs.value = tabs.value.filter(path => findDocument(path));
   // Keep every draft accessible when the Notebook loses its identity.
   if (hasDrafts.value) {
     if (!draft.value) {
@@ -623,106 +421,6 @@ async function invalidateNotebook() {
   if (!choosing.value && invalidation === readRequest) openButton.value?.focus();
 }
 
-async function search(phrase: string) {
-  const session = notebook.value?.session;
-  if (navigationBlocked.value || session === undefined) return;
-  clearNote();
-  const request = ++searchOrder;
-  const isCurrent = () => request === searchOrder && notebook.value?.session === session;
-  submittedQuery.value = phrase;
-  query.value = phrase;
-  results.value = null;
-  selectedResult.value = null;
-  resultsVisible.value = true;
-  searching.value = true;
-  searchError.value = "";
-  if (reader.value) reader.value.scrollTop = 0;
-  try {
-    const reply = await searchNotebook(session, request, phrase);
-    if (!isCurrent()) return;
-    if (reply.session !== session || reply.generation !== request) throw new Error("Unexpected search");
-    results.value = { ...reply, phrase };
-  } catch (error) {
-    if (!isCurrent()) return;
-    if (error === "notebook_changed" || error === "inactive_session") {
-      await invalidateNotebook();
-    } else {
-      searchError.value = error === "invalid_search"
-        ? "Enter a phrase of 1–96 UTF-8 bytes with non-whitespace text and no control characters."
-        : "Could not search this Notebook. Try Search again.";
-    }
-  } finally {
-    if (isCurrent()) searching.value = false;
-  }
-}
-
-async function openSource(ordinal: number) {
-  const current = results.value;
-  const hit = current?.hits[ordinal];
-  if (navigationBlocked.value || !resultsVisible.value || !current || !hit
-    || notebook.value?.session !== current.session) return;
-  if (hit.path === besidePath.value) closeSplit(false);
-  focusedPane.value = "primary";
-  const { session, generation } = current;
-  const request = ++readRequest;
-  const isCurrent = () => request === readRequest && results.value === current
-    && notebook.value?.session === session;
-  selectedResult.value = ordinal;
-  resultsScroll = reader.value?.scrollTop ?? 0;
-  sourceMatch.value = null;
-  openingSource.value = true;
-  searchError.value = "";
-  try {
-    const reply = await showSource(session, generation, ordinal, ++readOrder);
-    if (!isCurrent()) return;
-    if (reply.session !== session || reply.generation !== generation || reply.ordinal !== ordinal
-      || reply.path !== hit.path || reply.line !== hit.line) throw new Error("Unexpected source");
-    if (selectedPath.value !== hit.path && activeDocument.value) {
-      activeDocument.value.note = null;
-      activeDocument.value.status = "";
-    }
-    selectedPath.value = hit.path;
-    rememberTab(hit.path);
-    resultsVisible.value = false;
-    const doc = documentFor(hit.path);
-    doc.note = reply;
-    doc.status = "";
-    mode.value = "source";
-    const match = { line: hit.line, phrase: current.phrase };
-    sourceMatch.value = match;
-    await nextTick();
-    if (isCurrent() && !navigationBlocked.value && sourceMatch.value === match && mode.value === "source") {
-      const target = reader.value?.querySelector<HTMLElement>("[data-source-line]");
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: "center" });
-    }
-  } catch (error) {
-    if (!isCurrent()) return;
-    if (error === "notebook_changed" || error === "inactive_session") {
-      await invalidateNotebook();
-    } else {
-      searchError.value = error === "source_changed"
-        ? "The source changed or is unavailable. Search again to refresh the results."
-        : "Could not verify this source. Search again to refresh the results.";
-    }
-  } finally {
-    if (isCurrent()) openingSource.value = false;
-  }
-}
-
-async function backToResults() {
-  if (navigationBlocked.value || !results.value || selectedResult.value === null) return;
-  clearNote();
-  const request = readRequest;
-  query.value = submittedQuery.value;
-  resultsVisible.value = true;
-  await nextTick();
-  if (request !== readRequest || !resultsVisible.value || navigationBlocked.value) return;
-  if (reader.value) reader.value.scrollTop = resultsScroll;
-  const button = resultsList.value?.querySelector<HTMLButtonElement>('[aria-current="true"]');
-  (button ?? searchInput.value)?.focus({ preventScroll: true });
-}
-
 function clearNote() {
   const doc = activeDocument.value;
   if (doc && !doc.draft) {
@@ -730,27 +428,35 @@ function clearNote() {
     doc.status = "";
   }
   ++readRequest;
-  sourceMatch.value = null;
-  openingSource.value = false;
+  cancelSource();
   selectedPath.value = null;
   mode.value = "read";
   reading.value = false;
   noteError.value = "";
 }
 
-async function showFolder(path: string | null) {
-  const current = notebook.value;
-  if (!current || choosing.value || draft.value || (path !== null && !folders.value.has(path))) return;
+async function showFolder(origin: Notebook, target: FolderNavigation) {
+  if (notebook.value !== origin || choosing.value || draft.value) return;
+  const selection = selectedPath.value;
+  let path: string | null;
+  if (target.kind === "containing-folder") {
+    if (selection === null || invalidated.value) return;
+    path = selection.slice(0, Math.max(0, selection.lastIndexOf("/")));
+  } else if (target.kind === "up") {
+    const currentPath = folderPath.value;
+    const parent = currentPath === null ? undefined : folders.value.get(currentPath)?.parent;
+    if (parent === undefined) return;
+    path = parent;
+  } else {
+    path = target.path;
+  }
+  if (path !== null && !folders.value.has(path)) return;
   folderPath.value = path;
   await nextTick();
-  if (notebook.value === current && folderPath.value === path && !choosing.value && !draft.value) {
-    locationHeading.value?.focus();
+  if (notebook.value === origin && folderPath.value === path && !choosing.value && !draft.value
+    && (target.kind !== "containing-folder" || (selectedPath.value === selection && !invalidated.value))) {
+    sidebar.value?.focusLocation();
   }
-}
-
-function revealContainingFolder() {
-  const path = selectedPath.value;
-  if (path !== null) return showFolder(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
 }
 
 async function choose() {
@@ -783,9 +489,7 @@ async function choose() {
       choosing.value = false;
       await nextTick();
       if (request === chooseRequest) {
-        const firstNote = opened ? notesNav.value?.querySelector<HTMLButtonElement>("button") : null;
-        if (firstNote) firstNote.focus();
-        else openButton.value?.focus({ preventScroll: true });
+        if (!opened || !sidebar.value?.focusFirstNote()) openButton.value?.focus({ preventScroll: true });
       }
     }
   }
@@ -794,7 +498,7 @@ async function choose() {
 async function open(path: string, fromTab = false) {
   const session = notebook.value?.session;
   if (choosing.value || composing.value || session === undefined
-    || (invalidated.value && !documents.get(path)?.draft)) return;
+    || (invalidated.value && !findDocument(path)?.draft)) return;
   if (path === besidePath.value) {
     focusedPane.value = "beside";
     const field = besideEditor.value?.field;
@@ -820,14 +524,7 @@ async function open(path: string, fromTab = false) {
 
   const request = ++readRequest;
   const isCurrent = () => request === readRequest && notebook.value?.session === session;
-  if (searching.value) {
-    ++searchOrder;
-    searching.value = false;
-  }
-  selectedResult.value = null;
-  resultsVisible.value = false;
-  openingSource.value = false;
-  sourceMatch.value = null;
+  leaveResults();
   selectedPath.value = path;
   mode.value = "read";
   if (reader.value) reader.value.scrollTop = 0;
@@ -848,7 +545,7 @@ async function open(path: string, fromTab = false) {
   reading.value = true;
 
   try {
-    const result = await readNote(session, path, ++readOrder);
+    const result = await readNote(session, path, nextReadOrder());
     if (!isCurrent()) return;
     if (result.session === session && result.path === path) {
       doc.note = result;
@@ -905,57 +602,12 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
       <p class="muted" role="status">{{ choosing ? 'Opening Notebook…' : 'Works offline' }}</p>
     </div>
     <div v-else :key="notebook.session" ref="notebookLayout" class="notebook"
+      :class="{ 'sidebar-dragging': sidebarDragging }"
       :style="sidebarWidth === null ? undefined : { '--sidebar-width': sidebarWidth + 'px' }">
-      <nav id="notebook-notes" :aria-label="'Notes in ' + notebook.label"
-        :aria-describedby="draft ? 'note-switch-hint' : undefined">
-        <h2 class="path-label"><bdi>{{ notebook.label }}</bdi></h2>
-        <p v-if="draft" id="note-switch-hint" class="muted">{{ noteSwitchHint }}</p>
-        <p v-if="notebook.diagnosticCount" class="warning" role="status">
-          <strong>Partial inspection.</strong> Entries skipped: {{ notebook.diagnosticCount }}.
-        </p>
-        <div class="folder-controls" role="group" aria-label="Folder navigation">
-          <button v-if="folder" type="button" class="control" :aria-disabled="choosing || !!draft"
-            :disabled="!!draft" @click="showFolder(null)">All notes</button>
-          <button v-else type="button" class="control" :aria-disabled="choosing || !!draft"
-            :disabled="!!draft" @click="showFolder('')">Browse folders</button>
-          <button v-if="folder && folderPath" type="button" class="control" aria-label="Up to parent folder"
-            :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="showFolder(folder.parent)">Up</button>
-          <button v-if="selectedPath !== null && !invalidated" type="button" class="control"
-            :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="revealContainingFolder">Show containing folder</button>
-        </div>
-        <h3 ref="locationHeading" class="sidebar-location path-label" tabindex="-1">
-          <bdi v-if="folderPath">{{ folderPath }}/</bdi>
-          <span v-else>{{ folder ? 'Notebook root' : 'All notes' }}</span>
-        </h3>
-        <ul v-if="folder?.children.length" class="note-list" role="list" aria-label="Child folders">
-          <li v-for="child in folder.children" :key="child.path">
-            <button type="button" :aria-label="'Open folder ' + child.path + '/'" :aria-disabled="choosing || !!draft"
-              :disabled="!!draft" @click="showFolder(child.path)">
-              <bdi class="path-label">{{ child.name }}/</bdi>
-            </button>
-          </li>
-        </ul>
-        <div ref="notesNav">
-          <template v-for="group in visibleGroups" :key="group.notes[0]?.path">
-            <h4 v-if="!folder" class="group-label path-label"><bdi v-if="group.parent">{{ group.parent }}/</bdi><span v-else>Notebook root</span></h4>
-            <ul v-if="group.notes.length" class="note-list" role="list">
-              <li v-for="entry in group.notes" :key="entry.path">
-                <button type="button" :aria-current="selectedPath === entry.path ? 'true' : undefined"
-                  :aria-label="entry.path" :aria-disabled="choosing || composing || invalidated"
-                  :disabled="composing || invalidated"
-                  @click="open(entry.path)">
-                  <bdi class="path-label">{{ entry.name }}</bdi>
-                </button>
-              </li>
-            </ul>
-          </template>
-        </div>
-      </nav>
-      <div v-if="!stacked" class="sidebar-divider" role="separator" tabindex="0"
-        aria-orientation="vertical" aria-label="Notebook sidebar width" aria-controls="notebook-notes"
-        :aria-valuenow="sidebarCurrent" :aria-valuemin="sidebarMin" :aria-valuemax="sidebarMax"
-        @keydown="resizeSidebarWithKey" @pointerdown="startSidebarDrag" @pointermove="moveSidebarDrag"
-        @pointerup="stopSidebarDrag" @pointercancel="stopSidebarDrag" @lostpointercapture="stopSidebarDrag" />
+      <NotebookSidebar ref="sidebar" :notebook="notebook" :folders="folders" :folder-path="folderPath"
+        :selected-path="selectedPath" :has-draft="!!draft" :note-switch-hint="noteSwitchHint"
+        :choosing="choosing" :composing="composing" :invalidated="invalidated"
+        :open="open" :navigate-folder="showFolder" :resize="resize" />
       <section ref="reader" class="reading-pane" tabindex="0" aria-label="Note contents">
         <div class="reading-column" :class="{ 'wide-reading': draft || besidePath !== null }">
           <nav v-if="tabs.length" class="open-notes" aria-label="Open notes">
@@ -963,18 +615,13 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             <div v-for="path in tabs" :key="path" class="open-note">
               <button class="control" type="button" :disabled="choosing || composing"
                 :aria-current="(focusedPane === 'beside' ? besidePath : selectedPath) === path ? 'true' : undefined"
-                :aria-label="'Switch to ' + path" :aria-describedby="documents.get(path)?.draft ? 'draft-tab-hint' : undefined"
-                @click="open(path, true)"><bdi class="path-label">{{ path }}</bdi><span v-if="documents.get(path)?.draft"> (draft)</span></button>
-              <button v-if="path !== selectedPath && besidePath === null && !invalidated"
-                class="control" type="button" :disabled="choosing || composing || openingSource"
-                :aria-label="'Open beside ' + path" @click="openBeside(path)">Open beside</button>
-              <button class="control" type="button" :disabled="choosing || composing || !!documents.get(path)?.draft"
+                :aria-label="'Switch to ' + path" :aria-describedby="findDocument(path)?.draft ? 'draft-tab-hint' : undefined"
+                @click="open(path, true)"><bdi class="path-label">{{ path }}</bdi><span v-if="findDocument(path)?.draft"> (draft)</span></button>
+              <button class="control" type="button" :disabled="choosing || composing || !!findDocument(path)?.draft"
                 :aria-label="'Close tab ' + path" @click="closeTab(path)">×</button>
             </div>
           </nav>
-          <p v-if="closeBlocked" role="status">{{ closeHint }}</p>
-          <div :class="{ 'note-split': besidePath !== null }">
-          <div class="active-note" @focusin.stop="focusedPane = 'primary'">
+          <p v-if="closeBlocked" role="status">{{ closeHint(focusedPane === 'beside' ? besideDocument : activeDocument) }}</p>
           <form class="notebook-search" @submit.prevent="search(query)">
             <label for="notebook-search">Search this Notebook</label>
             <input id="notebook-search" ref="searchInput" :value="query" type="search"
@@ -982,47 +629,20 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               :disabled="navigationBlocked" autocomplete="off" />
             <button class="control" type="submit" :disabled="navigationBlocked">Search</button>
           </form>
-          <button v-if="!resultsVisible && selectedResult !== null && results" class="control" type="button"
-            :disabled="navigationBlocked" @click="backToResults">Back to results</button>
-          <div v-if="resultsVisible">
-            <h2>Search results</h2>
-            <p role="status">{{ searching ? 'Searching this Notebook…' : openingSource ? 'Verifying source…' : '' }}</p>
-            <p v-if="searchError" role="alert">{{ searchError }}</p>
-            <button v-if="searchError && results" class="control" type="button"
-              :disabled="navigationBlocked" @click="search(submittedQuery)">Search again</button>
-            <template v-if="results">
-              <p v-if="results.incomplete" role="status">Search incomplete. Some notes or matches could not be included.</p>
-              <p v-if="results.truncated" role="status">More matches exist. Search is limited to the first 50 matching lines.</p>
-              <p v-if="!results.hits.length" role="status">{{ results.incomplete
-                ? 'No matches could be shown.' : 'No matches in this Notebook.' }}</p>
-              <ol v-else ref="resultsList" class="search-results" aria-label="Matching source lines">
-                <li v-for="(hit, ordinal) in results.hits" :key="ordinal">
-                  <p class="path-label"><bdi>{{ hit.path }}</bdi> · Line {{ hit.line }}</p>
-                  <p class="search-excerpt" dir="auto">{{ hit.excerpt }}</p>
-                  <button class="control" type="button" :aria-current="selectedResult === ordinal ? 'true' : undefined"
-                    :aria-label="`Show source: ${hit.path}, line ${hit.line}`"
-                    :disabled="navigationBlocked" @click="openSource(ordinal)">Show source</button>
-                </li>
-              </ol>
-            </template>
-          </div>
-          <template v-else>
-            <template v-if="selectedPath !== null">
-              <ol class="breadcrumbs" aria-label="Containing folders" role="list">
-                <li class="path-label"><bdi>{{ notebook.label }}</bdi></li>
-                <li v-for="(part, index) in breadcrumbs.slice(0, -1)" :key="index" class="path-label">
-                  <span aria-hidden="true">/</span> <bdi>{{ part }}</bdi>
-                </li>
-              </ol>
-              <h2 class="note-title path-label"><bdi>{{ breadcrumbs.at(-1) }}</bdi></h2>
-            </template>
+          <div :class="{ 'note-split': besidePath !== null }">
+          <div class="active-note" :role="besidePath !== null && selectedPath !== null ? 'region' : undefined"
+            :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'">
+          <NotebookSearch ref="searchView" :state="searchState" :navigation-blocked="navigationBlocked" />
+          <template v-if="!resultsVisible">
+            <NoteHeading v-if="selectedPath !== null" :path="selectedPath" :notebook-label="notebook.label">
+              <NoteActions v-if="note || draft" :key="selectedPath" :path="selectedPath" :paths="notebook.paths"
+                :disabled="splitUnavailable" :split="splitWith" />
+            </NoteHeading>
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
-            <DraftEditor v-if="draft" :key="draft.path" ref="primaryEditor" id="source-draft"
-              :draft="draft" :draft-text="draftText" :source="source" :external="external"
-              :saving="saving" :recovering="recovering" :composing="composing" :dirty="dirty"
-              :save="() => save()" :recover="() => recover()" :discard="() => discard()"
-              @input="changeSource($event)" @compositionstart="startComposition()"
-              @compositionend="endComposition($event)" />
+            <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
+              ref="primaryEditor" id="source-draft" :binding="primaryBinding"
+              :draft="draft" :source="source" :external="external" :dirty="dirty"
+              :saving="activeDocument.saving" :recovering="activeDocument.recovering" />
             <p v-else-if="reading" role="status">Reading note…</p>
             <div v-else-if="noteError" role="alert">
               <p>{{ noteError }} You can retry or reopen the Notebook.</p>
@@ -1067,22 +687,19 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </template>
           </div>
           <section v-if="besidePath !== null" :key="besidePath" ref="besidePane"
-            class="beside-note" tabindex="0" aria-labelledby="beside-title" @focusin.stop="focusedPane = 'beside'">
-            <h2 id="beside-title" class="path-label"><bdi>{{ besidePath }}</bdi></h2>
+            class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'">
+            <NoteHeading :path="besidePath" :notebook-label="notebook.label" />
             <div class="modes">
               <button type="button" class="control" :disabled="besideDocument?.composing" @click="closeSplit()">Close split</button>
               <button v-if="canEditBeside && !besideDocument?.draft" type="button" class="control"
                 ref="besideEditButton" @click="edit(true)">Edit Source</button>
             </div>
             <p v-if="besideDocument?.status" role="status">{{ besideDocument.status }}</p>
-            <DraftEditor v-if="besideDocument?.draft" ref="besideEditor" id="beside-source-draft"
-              :draft="besideDocument.draft" :draft-text="besideDocument.text"
-              :source="draftSource(besideDocument)" :external="besideDocument.external"
+            <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
+              ref="besideEditor" id="beside-source-draft" :binding="besideBinding"
+              :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
               :saving="besideDocument.saving" :recovering="besideDocument.recovering"
-              :composing="besideDocument.composing" :dirty="isDirty(besideDocument)"
-              :save="() => save(besideDocument)" :recover="() => recover(besideDocument)" :discard="() => discard(besideDocument)"
-              @input="changeSource($event, besideDocument)" @compositionstart="startComposition(besideDocument)"
-              @compositionend="endComposition($event, besideDocument)" />
+              :dirty="isDirty(besideDocument)" />
             <p v-else-if="besideReading" role="status">Reading note…</p>
             <div v-else-if="besideError" role="alert">
               <p>Could not read this note.</p>

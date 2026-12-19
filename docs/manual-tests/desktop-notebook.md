@@ -151,8 +151,9 @@ target/debug/rkn read "$notebook" 'Projects/Atlas/種.md'
 4. Repeat the partial inspection and replaced-root cases from the smoke test
    while browsing folders. Verify the warning persists during browsing and
    an invalidated note read or failed replacement clears the previous paths.
-   With a root draft active, verify folder actions and note switches are
-   disabled and the draft remains bound to its original note. Discard the draft.
+   With an ordinary root draft active, verify folder actions are disabled.
+   Switch to another note and back, then verify the original draft is still
+   available. Discard it.
 5. Browse to a folder and search for a phrase in a different folder. Open
    the second match with **Show source** and check the highlighted source
    line. Switch between **Read** and **Source**, then use **Show containing
@@ -182,8 +183,11 @@ dark modes and with forced colors where the WebView supports them.
    Notebook width. Drag from either side of its boundary and move beyond
    both limits. Verify the sidebar stops at 11rem and leaves at least 20rem
    for reading. Release away from the boundary and move the pointer again
-   to confirm the width stops changing. Where the device can cancel a
-   pointer gesture, interrupt a drag and verify the width stops changing.
+   to confirm the width stops changing. Drag across note text in Read and
+   Source and verify the drag does not select it. Release and select text
+   normally. Where the device can cancel a pointer gesture, interrupt a drag
+   and verify resizing stops and text selection works again. Repeat after
+   narrowing past the stacked breakpoint during a drag.
 3. Tab from the note list to the divider. Use Left and Right to resize,
    Home to reach the minimum, and End to reach the maximum. In the
    accessibility inspector, check for a vertical separator named
@@ -238,9 +242,15 @@ printf '%s\n' "$notebook"
    ```
 
    Reopen the Notebook and check the canonical source again.
-2. Open `Shared.md` from `$sibling` first and then from `A`. Use
-   **Open beside** on the background tab. Check the exact paths on the tabs
-   and in the pane headings. Choose **Edit Source** in each pane. While the
+2. Open `A/Shared.md`, use the **…** button in the note heading, and
+   choose **Split**. Type `shared` in the picker. Check that the current
+   note is excluded, and choose the exact `$sibling/Shared.md` path before
+   opening it as a tab. Try Escape or Cancel and verify focus returns to
+   **…**. Reopen the picker, select the note, and check that focus moves
+   into the new pane. Check the exact paths on the tabs and the consistent
+   breadcrumbs and titles in both panes. In light and dark themes, check
+   the border, secondary pane background, and keyboard focus indicators.
+   Choose **Edit Source** in each pane. While the
    pane for `A/Shared.md` has focus, use an IME to change its heading to
    `# 観測 🧭`. Try the save shortcut during composition, then finish
    composition and save with Command+S on macOS or Ctrl+S on Fedora.
@@ -250,8 +260,9 @@ printf '%s\n' "$notebook"
    scroll intact. Record separately if the save finished before you could
    switch focus. The Vue test forces this ordering with deferred IPC.
    Try window close and Notebook replacement with the other draft open.
-   Close the split, reopen it from the tab, and verify the other draft and
-   selection return. Discard that draft and compare the canonical bytes.
+   Close the split, reopen it through **… → Split**, and verify the other
+   draft and selection return. Discard that
+   draft and compare the canonical bytes.
 
    ```sh
    cmp "$trial/Shared expected.md" "$notebook/A/Shared.md"
@@ -311,13 +322,103 @@ printf '%s\n' "$notebook"
    reopening and refresh backlinks. An incomplete scan must show the
    inspection error without publishing rows.
 8. Resize the window to check that live preview and the second pane stack
-   cleanly. Use Tab and Shift+Tab to reach both editors and the split
+   cleanly. In split view, verify there is one **Search this Notebook** above
+   both panes and that the pane headings align when side by side. Use Tab
+   and Shift+Tab to reach both editors and the split
    controls, and check focus visibility and the exact path announced by the
    screen reader. With a saved note, close a background tab, then the
    active tab. Verify the next remaining tab opens. Close the split and
    reopen the Notebook to verify the tabs and backlink results clear.
 
-## Literal search and Show source
+## Markdown commands and draft history
+
+Start with a fresh disposable Notebook from [Explicit source save](#explicit-source-save).
+Use the embedded desktop build. Record the revision, OS, WebView and cases
+observed. Use Command on macOS and Ctrl on Fedora. Before opening the
+Notebook, copy the [normal-paragraph bold fixture](../../desktop/tests/fixtures/Markdown%20bold.md)
+into it. Use this fixture to verify rendered bold. The tab-indented line in
+`Root.md` forces literal Markdown in Read and live preview.
+
+```sh
+cp "desktop/tests/fixtures/Markdown bold.md" "$notebook/Markdown bold.md"
+```
+
+1. Edit `Root.md` and select `first 🧭` backwards. Open **Commands** with
+   Shift+P plus the platform modifier. Check that focus lands on **Heading
+   1** without an orange ring, including after reopening from a keyboard
+   session. Tab and Shift+Tab through the choices to check visible focus.
+   Press Escape and check that the editor returns with the selection
+   intact. Open the palette again and apply **Bold**. The selected text should remain
+   inside the markers. Use the controls and the modifier with Z and Shift+Z
+   to undo and redo. Check native Edit-menu or context-menu history where
+   available. Try the remaining commands using their displayed shortcuts
+   with a caret and a selection. Check a multiline list ending at the next
+   line's start and a fenced block wrapping existing backticks. At 550 × 370,
+   open the palette using the keyboard. Check that Tab reaches each choice,
+   the focused command remains visible, and Escape returns focus to the
+   textarea with its selection and scroll intact. On macOS, check that Ctrl+B
+   and Ctrl+K retain their native textarea behavior.
+2. Undo back to the starting draft and apply only Bold to `first 🧭`.
+   The live preview should still say **Showing literal Markdown for this
+   note** because the next line is tab-indented and falls outside the
+   supported paragraph structure.
+   Before pressing **Save**, compare the disk file to the original below.
+   Then save and compare the exact bytes on disk and through a CLI read.
+
+   ```sh
+   printf '\357\273\277first 🧭\r\n\tlast line  ' > "$trial/Authoring original.md"
+   cmp "$trial/Authoring original.md" "$notebook/Root.md" # before Save
+
+   printf '\357\273\277**first 🧭**\r\n\tlast line  ' > "$trial/Authoring expected.md"
+   cmp "$trial/Authoring expected.md" "$notebook/Root.md" # after Save
+   target/debug/rkn read "$notebook" Root.md > "$trial/Authoring read.md"
+   cmp "$trial/Authoring expected.md" "$trial/Authoring read.md"
+   ```
+3. Open `Markdown bold.md`. Check bold text in Read and live preview, and
+   compare it with the literal markers in Source. Toggle **Bold** with
+   only the interior selected, then undo and repeat with the full
+   `**bold text**` selected. In both cases only that pair of markers
+   should disappear, and Undo should restore the exact text, selection
+   direction, and scroll. Check that the neighboring strong span remains.
+   Select one word and open **Commands**. Return to the textarea with the
+   palette still open and select a different word without editing. Tab back
+   to **Bold** and activate it. Check that only the new selection changes.
+   Try escaped, nested, or unclosed markers and Markdown containing
+   links, embeds or inline HTML in a disposable draft. The unsupported
+   text should stay literal, with no activated link or loaded media.
+4. Edit both identical `Shared.md` fixtures using **…** and **Split**. Type a
+   short run in the first pane and apply Bold. Edit the second pane last,
+   then focus the first textarea. Press the platform Undo shortcut once
+   and check that only Bold is removed. Press it again to remove the typing
+   run. Redo twice and check that typing returns before Bold. Confirm the
+   second pane stays unchanged throughout. Focus it and confirm Undo removes
+   its edit and Redo restores it while the first pane stays unchanged.
+   Repeat with consecutive Backspace presses and check that moving the caret
+   starts a new undo step. Try native history from the Edit menu or context
+   menu with focus in the first pane after editing the second. The second
+   pane must retain its text and undo step. Switch tabs, close the split,
+   reopen it, and check selection and scroll after Undo and Redo.
+5. Commit Japanese IME text and check that one Undo removes the whole
+   composition, including the final text. Start another composition and
+   cancel it. Check that cancellation adds no undo step. Try formatting,
+   keyboard and native history, and Save during composition. Check that
+   the draft and textarea agree and that history resumes after composition.
+   Discard both drafts and compare each file with `"$trial/Shared original.md"`.
+6. Apply a command to `Conflict.md` and repeat the external change and reread
+   procedure above. Undo and redo inside the draft and confirm Save remains
+   disabled and the external comparison is still shown. Discard and start
+   editing again. Undo should be unavailable in the new draft.
+7. On Fedora, select a word in the textarea and click **Commands**. Check
+   that the selection stays visibly highlighted and no orange button ring
+   appears. Click **Bold** and check that the word stays selected inside the
+   markers and **Commands** stays open. Select a different word, click
+   **Bold** again, and check that only the new word changes. Click
+   **Commands** again and check that it closes with the current selection
+   still highlighted. Reopen with Ctrl+Shift+P and press it again while
+   **Heading 1** has focus. Check that the palette closes and focus and
+   selection return to the textarea. Repeat with Escape.
+
+## Search note text, filenames and folders
 
 Run on Fedora and macOS with the embedded desktop build and CLI from the same
 revision. Start with a fresh disposable copy of `examples` as above. Add the
@@ -333,7 +434,8 @@ cp -R "$trial/Notebook" "$trial/Search baseline"
 
 1. Tab to **Search this Notebook** and press Enter with `friday` entered.
    Compare the two paths, one-based lines and excerpts with the CLI's
-   `Friday` results. Desktop search and emphasis use locale-independent
+   `Friday` results. Check that the initial excerpts mark matching text
+   in its original case. Desktop search and emphasis use locale-independent
    lowercase comparison per Unicode scalar. They use no normalization,
    locale-specific rules or full case folding (`ß` and `ss` are distinct).
    Ordinary CLI search remains case-sensitive, and indexed CLI search
@@ -380,3 +482,30 @@ cp -R "$trial/Notebook" "$trial/Search baseline"
    against the fixture for the BOM, CRLF, standalone CR and missing final
    newline. Open that note from the sidebar and verify Source and Read have
    no remaining highlights.
+
+### Path matches
+
+Before opening a disposable Notebook, create these fixtures alongside its
+existing notes.
+
+```sh
+mkdir -p "$trial/Notebook/Search.[X]/Deep" "$trial/Notebook/Empty.[X]"
+printf 'Fictional entry\n' > "$trial/Notebook/Search.[X]/Deep/Note.md"
+printf 'Fictional entry\n' > "$trial/Notebook/Search.[X]/Deep/Search.[X].md"
+printf 'Search.[X] in the body\n' > "$trial/Notebook/Search.[X]/Body.md"
+```
+
+1. Search for `search.[x]` from a different folder. Expect a line result for
+   `Body.md`, a **Folder match** for `Deep/Note.md`, and a single **Filename
+   match** for `Deep/Search.[X].md`. Check the full relative paths and
+   subtle marks in matching filename and folder components without
+   changing the spelling, spacing or separators. Searching
+   `Empty.[X]` returns no rows for the empty folder.
+2. Use **Open note** on each path row. Verify it opens the exact note in Read
+   view without a line marker or highlight, and **Back to results** restores
+   focus to the row. Use **Show source** on the body row to confirm the
+   normal line jump and highlight.
+3. Search again, then change a path result's contents in the disposable copy.
+   Its old **Open note** should report the changed source. Refresh the search
+   and reopen the result. Start a draft and verify Search and Back to results
+   are disabled until the draft is resolved.

@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { computed, h } from "vue";
-import { previewMarkdown, splitLiteral } from "./reader";
+import { computed } from "vue";
+import { previewMarkdown } from "./reader";
+import MarkedText from "./MarkedText";
 
 const props = defineProps<{ content: string; mode: "read" | "source"; line?: number; phrase?: string }>();
-function MarkedText({ text, phrase }: { text: string; phrase?: string }) {
-  return splitLiteral(text, phrase).map((part, index) => index % 2 ? h("mark", part) : part);
-}
 const preview = computed(() => previewMarkdown(props.content));
 const target = computed(() => {
   if (!props.line) return null;
@@ -41,6 +39,9 @@ const target = computed(() => {
       <ul v-else-if="block.kind === 'unordered'">
         <li v-for="(item, itemIndex) in block.items" :key="itemIndex"><MarkedText :text="item" :phrase="phrase" /></li>
       </ul>
+      <p v-else-if="block.kind === 'paragraph' && block.strong"><template
+        v-for="(part, partIndex) in block.strong" :key="partIndex"><strong v-if="partIndex % 2"><MarkedText
+          :text="part" :phrase="phrase" /></strong><MarkedText v-else :text="part" :phrase="phrase" /></template></p>
       <p v-else><MarkedText :text="block.text" :phrase="phrase" /></p>
     </template>
   </article>
