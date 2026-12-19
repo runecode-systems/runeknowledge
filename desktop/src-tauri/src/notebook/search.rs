@@ -251,6 +251,43 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_nested_hit_can_save_and_reopen_its_source() {
+        let scratch = Scratch::new();
+        let root = &scratch.0;
+        fs::create_dir(root.join("Nested")).unwrap();
+        let path = "Nested/Log.md";
+        fs::write(root.join(path), "Friday 🧭\r\n").unwrap();
+        fs::write(root.join("Log.md"), "another log").unwrap();
+        let browser = Browser::new(LocalFs);
+        let selection = select(&browser, root);
+        let session = &selection.session;
+        let result = browser.search(session, 1, "Friday").unwrap();
+        assert_eq!(result.hits.len(), 1);
+        let source = browser.show_source(session, 1, 0, 1).unwrap();
+        assert_eq!(source.path, path);
+        let revision = source.note.revision.unwrap();
+        assert_eq!(
+            browser.save(session, "Log.md", &revision, "wrong"),
+            SaveOutcome::Stale
+        );
+        assert_eq!(
+            browser.save(session, path, &revision, "Friday 観測\r\n"),
+            SaveOutcome::Committed,
+        );
+        assert_eq!(
+            browser
+                .read_ordered(session, path.into(), 2, None)
+                .unwrap()
+                .content,
+            "Friday 観測\r\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("Log.md")).unwrap(),
+            "another log"
+        );
+    }
+
+    #[test]
     fn stale_sources_never_publish_a_line_or_revision() {
         let scratch = Scratch::new();
         let root = &scratch.0;
@@ -286,7 +323,7 @@ mod tests {
                 browser.show_source(session, 1, 1, 1).err(),
                 Some(Error::SourceChanged)
             );
-            assert!(browser.state().unwrap().snapshot.is_none());
+            assert!(browser.state().unwrap().snapshots.is_empty());
             if fs::symlink_metadata(&path).is_ok() {
                 fs::remove_file(path).unwrap();
             }

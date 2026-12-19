@@ -1,8 +1,11 @@
+mod backlinks;
 mod search;
 
+pub(crate) use backlinks::BacklinkReply;
 use runeknowledge::EditableSource;
 pub(crate) use search::{SearchReply, SourceReply};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -31,7 +34,7 @@ pub(crate) trait NotebookFs {
     fn identify(&self, root: &Path) -> Result<Self::Identity, Error>;
     fn matches(&self, root: &Path, identity: &Self::Identity) -> bool;
     fn list(&self, root: &Path) -> Result<runeknowledge::Listing, Error>;
-    fn read(&self, root: &Path, path: &OsStr) -> Result<Vec<u8>, Error>;
+    fn read(&self, root: &Path, identity: &Self::Identity, path: &OsStr) -> Result<Vec<u8>, Error>;
     fn editable(
         &self,
         _root: &Path,
@@ -64,7 +67,7 @@ pub(crate) enum SaveOutcome {
 }
 
 struct Snapshot {
-    path: String,
+    ticket: u64,
     revision: String,
     source: EditableSource,
     consumed: bool,
@@ -93,12 +96,23 @@ pub(crate) struct NoteRequest<I> {
     path: String,
 }
 
+// Snapshot descriptors are expensive for deep paths. Evicted revisions fail
+// closed and can be reread through the existing conflict flow.
+const MAX_EDIT_SNAPSHOTS: usize = 32;
+
+#[derive(Default)]
+struct ReadSequence {
+    order: u64,
+    ticket: u64,
+}
+
 struct State<I> {
     generation: u64,
     revision: u64,
-    read_order: u64,
+    reads: HashMap<String, ReadSequence>,
     search: search::SearchState,
-    snapshot: Option<Snapshot>,
+    snapshots: HashMap<String, Snapshot>,
+    saving: Option<String>,
     active: Option<Arc<Notebook<I>>>,
 }
 
@@ -118,9 +132,10 @@ impl<F: NotebookFs> Browser<F> {
             state: Mutex::new(State {
                 generation: 0,
                 revision: 0,
-                read_order: 0,
+                reads: HashMap::new(),
                 search: search::SearchState::default(),
-                snapshot: None,
+                snapshots: HashMap::new(),
+                saving: None,
                 active: None,
             }),
         }
@@ -136,10 +151,10 @@ impl<F: NotebookFs> Browser<F> {
         let session = {
             let mut state = self.state()?;
             state.active = None;
-            state.snapshot = None;
+            state.snapshots.clear();
             state.search = search::SearchState::default();
             state.revision = 0;
-            state.read_order = 0;
+            state.reads.clear();
             state.generation = state.generation.checked_add(1).ok_or(Error::Internal)?;
             state.generation.to_string()
         };
@@ -181,7 +196,11 @@ impl<F: NotebookFs> Browser<F> {
         path: &str,
         recover: Option<&str>,
     ) -> Result<NoteRead, Error> {
-        let order = self.state()?.read_order + 1;
+        let order = self
+            .state()?
+            .reads
+            .get(path)
+            .map_or(1, |read| read.order + 1);
         self.read_ordered(session, path.to_owned(), order, recover)
     }
 
@@ -213,15 +232,19 @@ impl<F: NotebookFs> Browser<F> {
         recover: Option<&str>,
     ) -> Result<NoteRead, Error> {
         self.finish_read_with(request, recover, |notebook, path| {
-            let editable = if notebook.complete && !path.contains('/') {
+            let editable = if notebook.complete {
                 self.fs.editable(&notebook.root, &notebook.identity, path)
             } else {
                 None
             };
             let content = match &editable {
                 Some(source) => source.source().to_owned(),
-                None => String::from_utf8(self.fs.read(&notebook.root, OsStr::new(path))?)
-                    .map_err(|_| Error::CannotRead)?,
+                None => String::from_utf8(self.fs.read(
+                    &notebook.root,
+                    &notebook.identity,
+                    OsStr::new(path),
+                )?)
+                .map_err(|_| Error::CannotRead)?,
             };
             Ok((content, editable))
         })
@@ -247,11 +270,18 @@ impl<F: NotebookFs> Browser<F> {
         {
             return Err(Error::UnlistedPath);
         }
-        if order <= state.read_order {
+        if state.saving.as_deref() == Some(&path) {
+            return Err(Error::PickerBusy);
+        }
+        let read = state.reads.entry(path.clone()).or_default();
+        if order <= read.order {
             return Err(Error::CannotRead);
         }
         state.revision = state.revision.checked_add(1).ok_or(Error::Internal)?;
-        state.read_order = order;
+        *read = ReadSequence {
+            order,
+            ticket: state.revision,
+        };
         Ok(NoteRequest {
             notebook,
             ticket: state.revision,
@@ -288,7 +318,11 @@ impl<F: NotebookFs> Browser<F> {
         if !Self::is_active(&state, session) {
             return Err(Error::InactiveSession);
         }
-        if state.revision != ticket {
+        if state
+            .reads
+            .get(path)
+            .is_none_or(|read| read.ticket != ticket)
+        {
             // A newer read or save has superseded this worker.
             return Err(Error::CannotRead);
         }
@@ -298,22 +332,33 @@ impl<F: NotebookFs> Browser<F> {
         let (content, editable) = capture?;
         let mut same_base = false;
         let revision = editable.map(|source| {
-            same_base = state.snapshot.as_ref().is_some_and(|previous| {
-                recover == Some(previous.revision.as_str())
-                    && previous.path == path
-                    && previous.source.same_base(&source)
+            let previous = state.snapshots.remove(path);
+            same_base = previous.is_some_and(|previous| {
+                recover == Some(previous.revision.as_str()) && previous.source.same_base(&source)
             });
             let revision = ticket.to_string();
-            state.snapshot = Some(Snapshot {
-                path: path.to_owned(),
-                revision: revision.clone(),
-                source,
-                consumed: false,
-            });
+            if state.snapshots.len() + usize::from(state.saving.is_some()) >= MAX_EDIT_SNAPSHOTS
+                && let Some(oldest) = state
+                    .snapshots
+                    .iter()
+                    .min_by_key(|(_, prior)| prior.ticket)
+                    .map(|(path, _)| path.clone())
+            {
+                state.snapshots.remove(&oldest);
+            }
+            state.snapshots.insert(
+                path.to_owned(),
+                Snapshot {
+                    ticket,
+                    revision: revision.clone(),
+                    source,
+                    consumed: false,
+                },
+            );
             revision
         });
         if revision.is_none() {
-            state.snapshot = None;
+            state.snapshots.remove(path);
         }
         Ok(NoteRead {
             content,
@@ -347,26 +392,37 @@ impl<F: NotebookFs> Browser<F> {
     ) -> Result<SaveOutcome, Error> {
         use runeknowledge::{Error as WriterError, Save};
 
-        // Hold state through classification so a read cannot revoke the
-        // session between authorization and commit.
+        let active = self
+            .state()?
+            .active
+            .as_ref()
+            .filter(|active| active.session == session)
+            .cloned();
+        let Some(active) = active else {
+            return Ok(SaveOutcome::Invalidated);
+        };
+        if self.check_identity(&active).is_err() {
+            return Ok(SaveOutcome::Invalidated);
+        }
+        // Reserve this path before releasing state for the filesystem write.
+        // Other paths remain readable while the writer checks its binding.
         let mut state = self.state()?;
         if !Self::is_active(&state, session) {
             return Ok(SaveOutcome::Invalidated);
         }
-        let active = state.active.as_ref().unwrap().clone();
-        if !self.fs.matches(&active.root, &active.identity) {
-            state.active = None;
-            state.snapshot = None;
-            state.search = search::SearchState::default();
-            return Ok(SaveOutcome::Invalidated);
-        }
-        if !state.snapshot.as_ref().is_some_and(|snapshot| {
-            !snapshot.consumed && snapshot.path == path && snapshot.revision == revision
-        }) {
+        if !state
+            .snapshots
+            .get(path)
+            .is_some_and(|snapshot| !snapshot.consumed && snapshot.revision == revision)
+        {
             return Ok(SaveOutcome::Stale);
         }
         state.revision = state.revision.checked_add(1).ok_or(Error::Internal)?;
-        let snapshot = state.snapshot.as_mut().unwrap();
+        let ticket = state.revision;
+        state.reads.get_mut(path).unwrap().ticket = ticket;
+        let mut snapshot = state.snapshots.remove(path).unwrap();
+        state.saving = Some(path.to_owned());
+        drop(state);
         let outcome = match snapshot.source.save(source) {
             Ok(Save::Committed) => SaveOutcome::Committed,
             Ok(Save::Unchanged) => SaveOutcome::Unchanged,
@@ -384,12 +440,18 @@ impl<F: NotebookFs> Browser<F> {
             outcome,
             SaveOutcome::Unchanged | SaveOutcome::Busy | SaveOutcome::PrecommitFailure
         );
+        let mut state = self.state()?;
+        state.saving = None;
+        if !Self::is_active(&state, session) {
+            return Ok(SaveOutcome::Invalidated);
+        }
         if outcome == SaveOutcome::Stale && !self.fs.matches(&active.root, &active.identity) {
             state.active = None;
-            state.snapshot = None;
+            state.snapshots.clear();
             state.search = search::SearchState::default();
             return Ok(SaveOutcome::Invalidated);
         }
+        state.snapshots.insert(path.to_owned(), snapshot);
         Ok(outcome)
     }
 
@@ -420,10 +482,10 @@ impl<F: NotebookFs> Browser<F> {
         let mut state = self.state()?;
         if Self::is_active(&state, &notebook.session) {
             state.active = None;
-            state.snapshot = None;
+            state.snapshots.clear();
             state.search = search::SearchState::default();
             state.revision = 0;
-            state.read_order = 0;
+            state.reads.clear();
         }
         Err(Error::NotebookChanged)
     }

@@ -1,7 +1,9 @@
+use crate::desktop_save::NotePath;
 use crate::resolve::{frontmatter, parse_id, resolve_matches};
 use crate::search::{MAX_HITS, unsafe_for_output};
 use crate::{Error, Notebook, Resolution};
 use std::ffi::OsStr;
+use std::fs::File;
 use std::path::Path;
 
 pub(super) mod experimental;
@@ -50,13 +52,7 @@ pub fn backlinks(root: &Path, id: &OsStr) -> Result<Resolution<BacklinkResults>,
                 if header.id == Some(id) {
                     matches.push(name.to_owned());
                 }
-                let body = &text[header.body_start..];
-                if body
-                    .split_inclusive('\n')
-                    .any(|line| line.strip_suffix("\r\n").unwrap_or(line).contains('\r'))
-                {
-                    return Err(Error::Invalid("backlinks expects LF or CRLF line endings"));
-                }
+                check_body(&text[header.body_start..])?;
                 notes.push((
                     name.to_owned(),
                     header.header_lines,
@@ -73,30 +69,95 @@ pub fn backlinks(root: &Path, id: &OsStr) -> Result<Resolution<BacklinkResults>,
         // The target is an eligible scanned path. Destinations compare only
         // against that exact path and never initiate filesystem operations.
         notes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let mut hits = Vec::new();
-        for (path, header_lines, body_start, text) in notes {
-            let body = &text[body_start..];
-            let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-            for line in markdown::incoming_lines(body, MAX_HITS + 1 - hits.len(), |destination| {
-                resolves_to(parent, destination, &target)
-            }) {
-                if hits.len() == MAX_HITS {
-                    return BacklinkResults {
-                        hits,
-                        truncated: true,
-                    };
-                }
-                hits.push(Backlink {
-                    path: path.clone(),
-                    line: line + header_lines,
-                });
-            }
-        }
-        BacklinkResults {
-            hits,
+        let mut results = BacklinkResults {
+            hits: Vec::new(),
             truncated: false,
+        };
+        for (path, header_lines, body_start, text) in notes {
+            append_hits(
+                &mut results,
+                &path,
+                &text[body_start..],
+                header_lines,
+                &target,
+            );
         }
+        results
     }))
+}
+
+/// Inspect the selected Notebook's listed paths for links to an exact listed
+/// path. A failed inspection returns no rows, even after reaching the hit cap.
+pub fn backlinks_listed(
+    root: &Path,
+    directory: &File,
+    paths: &[String],
+    target: &str,
+) -> Result<BacklinkResults, Error> {
+    if paths
+        .binary_search_by(|path| path.as_str().cmp(target))
+        .is_err()
+    {
+        return Err(Error::Invalid("expected a listed backlink target"));
+    }
+    let mut remaining = MAX_INPUT_BYTES;
+    let mut results = BacklinkResults {
+        hits: Vec::new(),
+        truncated: false,
+    };
+    for path in paths {
+        remaining = remaining
+            .checked_sub(path.len())
+            .ok_or(Error::Invalid(INPUT_LIMIT))?;
+        if path.chars().any(unsafe_for_output) {
+            return Err(Error::Invalid("expected a terminal-safe relative path"));
+        }
+        let binding = NotePath::open(root, directory, path)?;
+        let (_, _, bytes) =
+            binding.snapshot(Some((&mut remaining, MAX_INPUT_BYTES, INPUT_LIMIT)))?;
+        let text = String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+        let header = frontmatter(&text)?;
+        let body = &text[header.body_start..];
+        check_body(body)?;
+        append_hits(&mut results, path, body, header.header_lines, target);
+    }
+    Ok(results)
+}
+
+fn check_body(body: &str) -> Result<(), Error> {
+    if body
+        .split_inclusive('\n')
+        .any(|line| line.strip_suffix("\r\n").unwrap_or(line).contains('\r'))
+    {
+        return Err(Error::Invalid("backlinks expects LF or CRLF line endings"));
+    }
+    Ok(())
+}
+
+fn append_hits(
+    results: &mut BacklinkResults,
+    path: &str,
+    body: &str,
+    header_lines: usize,
+    target: &str,
+) {
+    if results.truncated {
+        return;
+    }
+    // Matched destinations never initiate filesystem operations.
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    for line in markdown::incoming_lines(body, MAX_HITS + 1 - results.hits.len(), |destination| {
+        resolves_to(parent, destination, target)
+    }) {
+        if results.hits.len() == MAX_HITS {
+            results.truncated = true;
+            break;
+        }
+        results.hits.push(Backlink {
+            path: path.to_owned(),
+            line: line + header_lines,
+        });
+    }
 }
 
 fn resolves_to(parent: &str, destination: &str, target: &str) -> bool {

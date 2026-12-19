@@ -5,32 +5,108 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 
-/// A verified, existing direct-child note. Both inodes stay pinned for the
-/// lifetime of the snapshot, including while resolving an uncertain save.
-pub struct EditableSource {
-    notebook: Notebook,
+// Keep every directory inode alive and validate each edge from the selected
+// Notebook. No component below the root is opened by an ambient pathname.
+pub(crate) struct NotePath {
+    root: Notebook,
+    ancestors: Vec<(CString, File)>,
     name: CString,
+}
+
+impl NotePath {
+    pub(crate) fn open(root: &Path, directory: &File, path: &str) -> Result<Self, Error> {
+        let path = relative_path(OsStr::new(path))?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        direct_markdown_name(OsStr::new(name))?;
+        let cstring =
+            |name: &str| CString::new(name).map_err(|_| Error::Invalid("invalid Markdown path"));
+        let root = Notebook {
+            root: root.to_owned(),
+            directory: directory.try_clone()?,
+        };
+        check_root(&root)?;
+        let mut binding = Self {
+            root,
+            ancestors: Vec::new(),
+            name: cstring(name)?,
+        };
+        for part in parent.split('/').filter(|part| !part.is_empty()) {
+            let name = cstring(part)?;
+            let child = open_child(binding.parent(), &name, Access::Read)?;
+            if !child.metadata()?.is_dir() {
+                return Err(Error::Stale);
+            }
+            binding.ancestors.push((name, child));
+        }
+        binding.check()?;
+        Ok(binding)
+    }
+
+    fn parent(&self) -> &File {
+        self.ancestors
+            .last()
+            .map_or(&self.root.directory, |(_, file)| file)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        check_root(&self.root)?;
+        let mut parent = &self.root.directory;
+        for (name, child) in &self.ancestors {
+            if !owns_child(parent, name, &child.metadata()?) {
+                return Err(Error::Stale);
+            }
+            parent = child;
+        }
+        check_root(&self.root)
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        budget: Option<(&mut usize, usize, &'static str)>,
+    ) -> Result<(File, Metadata, Vec<u8>), Error> {
+        self.check()?;
+        let snapshot = snapshot_at(self.parent(), &self.name, budget)?;
+        self.check()?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn same_binding(&self, other: &Self) -> bool {
+        fn same_file(left: &File, right: &File) -> bool {
+            left.metadata()
+                .ok()
+                .zip(right.metadata().ok())
+                .is_some_and(|(left, right)| same_identity(&left, &right))
+        }
+
+        self.root.root == other.root.root
+            && same_file(&self.root.directory, &other.root.directory)
+            && self.name == other.name
+            && self.ancestors.len() == other.ancestors.len()
+            && self.ancestors.iter().zip(&other.ancestors).all(
+                |((name, file), (other_name, other_file))| {
+                    name == other_name && same_file(file, other_file)
+                },
+            )
+    }
+}
+
+/// A verified, existing note bound to the selected Notebook and ancestor chain.
+pub struct EditableSource {
+    binding: NotePath,
     _original: File,
     generation: Metadata,
     source: String,
 }
 
 impl EditableSource {
-    pub fn capture(root: &Path, directory: &File, name: &str) -> Result<Self, Error> {
-        let path = direct_markdown_name(relative_path(OsStr::new(name))?.as_ref())?;
-        let name = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| Error::Invalid("invalid Markdown filename"))?;
-        let notebook = Notebook {
-            root: root.to_owned(),
-            directory: open_child(directory, c".", Access::Read)?,
-        };
-        let (original, generation, bytes) = pinned_snapshot(&notebook, &name)?;
+    pub fn capture(root: &Path, directory: &File, path: &str) -> Result<Self, Error> {
+        let binding = NotePath::open(root, directory, path)?;
+        let (original, generation, bytes) = binding.snapshot(None)?;
         let source =
             String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
         check_line_endings(&source)?;
         Ok(Self {
-            notebook,
-            name,
+            binding,
             _original: original,
             generation,
             source,
@@ -38,23 +114,14 @@ impl EditableSource {
     }
 
     pub(super) fn from_verified(
-        notebook: Notebook,
-        path: &str,
+        binding: NotePath,
         original: File,
         generation: Metadata,
         source: &str,
     ) -> Option<Self> {
-        let name = CString::new(
-            direct_markdown_name(OsStr::new(path))
-                .ok()?
-                .as_os_str()
-                .as_bytes(),
-        )
-        .ok()?;
         check_line_endings(source).ok()?;
         Some(Self {
-            notebook,
-            name,
+            binding,
             _original: original,
             generation,
             source: source.to_owned(),
@@ -66,8 +133,7 @@ impl EditableSource {
     }
 
     pub fn same_base(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.notebook.root == other.notebook.root
+        self.binding.same_binding(&other.binding)
             && same_generation(&self.generation, &other.generation)
             && self.source == other.source
     }
@@ -84,25 +150,49 @@ impl EditableSource {
         check_line_endings(source)?;
         // Each save needs its own open file description for flock contention,
         // even when concurrent callers share this snapshot.
-        let notebook = Notebook {
-            root: self.notebook.root.clone(),
-            directory: open_child(&self.notebook.directory, c".", Access::Read)?,
+        self.binding.check()?;
+        // Nested writes coordinate with Notebook writers before locking the parent.
+        let root = if self.binding.ancestors.is_empty() {
+            None
+        } else {
+            Some(open_child(
+                &self.binding.root.directory,
+                c".",
+                Access::Read,
+            )?)
         };
-        commit(
+        let _root_lock = root.as_ref().map(DirectoryLock::acquire).transpose()?;
+        let notebook = Notebook {
+            root: self.binding.root.root.clone(),
+            directory: open_child(self.binding.parent(), c".", Access::Read)?,
+        };
+        let result = commit(
             &notebook,
-            &Child::At(&notebook.directory, self.name.clone()),
+            &Child::At(
+                &notebook.directory,
+                self.binding.name.clone(),
+                &self.binding,
+            ),
             0..self.source.len(),
             self.source.as_bytes(),
             source.as_bytes(),
             checkpoint,
-            |notebook, latest, _| {
-                check_root(notebook)?;
+            |_, latest, _| {
+                self.binding.check()?;
                 if !same_generation(&self.generation, latest) {
                     return Err(Error::Stale);
                 }
                 Ok(())
             },
-        )
+        )?;
+        // An external move can race the final check and rename. The rename
+        // uses the pinned parent, and a detected detachment requires recovery.
+        if result == Save::Committed && self.binding.check().is_err() {
+            return Err(Error::Unknown(io::Error::other(
+                "note parent changed during save",
+            )));
+        }
+        Ok(result)
     }
 }
 
@@ -130,9 +220,18 @@ fn check_root(notebook: &Notebook) -> Result<(), Error> {
     notebook.check_root().map_err(|_| Error::Stale)
 }
 
-fn pinned_snapshot(notebook: &Notebook, name: &CStr) -> Result<(File, Metadata, Vec<u8>), Error> {
-    check_root(notebook)?;
-    let directory = &notebook.directory;
+/// Read exact UTF-8 bytes through the selected Notebook directory binding.
+pub fn read_bound_note(root: &Path, directory: &File, path: &str) -> Result<Vec<u8>, Error> {
+    let (_, _, bytes) = NotePath::open(root, directory, path)?.snapshot(None)?;
+    utf8(&bytes)?;
+    Ok(bytes)
+}
+
+fn snapshot_at(
+    directory: &File,
+    name: &CStr,
+    budget: Option<(&mut usize, usize, &'static str)>,
+) -> Result<(File, Metadata, Vec<u8>), Error> {
     let mut file =
         open_child(directory, name, Access::Read).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => Error::Stale,
@@ -148,7 +247,16 @@ fn pinned_snapshot(notebook: &Notebook, name: &CStr) -> Result<(File, Metadata, 
     let before = file.metadata()?;
     check_target(&before).map_err(|_| Error::Stale)?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    if let Some((remaining, per_note, limit_error)) = budget {
+        let size = usize::try_from(before.len())
+            .ok()
+            .filter(|size| *size <= per_note && *size <= *remaining)
+            .ok_or(Error::Invalid(limit_error))?;
+        *remaining -= size;
+        (&mut file).take(before.len()).read_to_end(&mut bytes)?;
+    } else {
+        file.read_to_end(&mut bytes)?;
+    }
     let after = file.metadata()?;
     if !same_generation(&before, &after)
         || bytes.len() as u64 != after.len()
@@ -156,13 +264,12 @@ fn pinned_snapshot(notebook: &Notebook, name: &CStr) -> Result<(File, Metadata, 
     {
         return Err(Error::Stale);
     }
-    check_root(notebook)?;
     Ok((file, after, bytes))
 }
 
 pub(super) enum Child<'a> {
     Path(PathBuf),
-    At(&'a File, CString),
+    At(&'a File, CString, &'a NotePath),
 }
 
 impl<'a> Child<'a> {
@@ -181,15 +288,20 @@ impl<'a> Child<'a> {
     pub(super) fn sibling(&self, root: &Path, name: &str) -> Self {
         match self {
             Self::Path(_) => Self::Path(root.join(name)),
-            Self::At(directory, _) => Self::At(directory, CString::new(name).unwrap()),
+            Self::At(directory, _, binding) => {
+                Self::At(directory, CString::new(name).unwrap(), binding)
+            }
         }
     }
 
     pub(super) fn snapshot(&self, notebook: &Notebook) -> Result<(Metadata, Vec<u8>), Error> {
         match self {
             Self::Path(path) => notebook.snapshot(path),
-            Self::At(_, name) => {
-                pinned_snapshot(notebook, name).map(|(_, metadata, bytes)| (metadata, bytes))
+            Self::At(directory, name, binding) => {
+                binding.check()?;
+                let (_, metadata, bytes) = snapshot_at(directory, name, None)?;
+                binding.check()?;
+                Ok((metadata, bytes))
             }
         }
     }
@@ -201,7 +313,7 @@ impl<'a> Child<'a> {
                 .create_new(true)
                 .mode(0o600)
                 .open(path),
-            Self::At(directory, name) => open_child(directory, name, Access::Create),
+            Self::At(directory, name, _) => open_child(directory, name, Access::Create),
         }
     }
 
@@ -213,14 +325,14 @@ impl<'a> Child<'a> {
             Self::Path(path) => {
                 fs::symlink_metadata(path).is_ok_and(|entry| same_identity(&opened, &entry))
             }
-            Self::At(directory, name) => owns_child(directory, name, &opened),
+            Self::At(directory, name, _) => owns_child(directory, name, &opened),
         }
     }
 
     pub(super) fn rename(&self, target: &Self) -> io::Result<()> {
         match (self, target) {
             (Self::Path(from), Self::Path(to)) => fs::rename(from, to),
-            (Self::At(directory, from), Self::At(destination, to)) => {
+            (Self::At(directory, from, _), Self::At(destination, to, _)) => {
                 // SAFETY: Both descriptors are live and names are NUL-terminated.
                 status(unsafe {
                     renameat(
@@ -238,7 +350,7 @@ impl<'a> Child<'a> {
     pub(super) fn remove(&self) -> io::Result<()> {
         match self {
             Self::Path(path) => fs::remove_file(path),
-            Self::At(directory, name) => {
+            Self::At(directory, name, _) => {
                 // SAFETY: The descriptor is live and the name is NUL-terminated.
                 status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
             }
@@ -553,6 +665,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nested_save_locks_both_notebook_and_parent() {
+        let fixture = Fixture::new();
+        let parent = fixture.root.join("A");
+        fs::create_dir(&parent).unwrap();
+        let target = parent.join(NAME);
+        fs::write(&target, SOURCE).unwrap();
+        let directory = File::open(&fixture.root).unwrap();
+        let snapshot = EditableSource::capture(&fixture.root, &directory, "A/Note.md").unwrap();
+
+        for lock_path in [&fixture.root, &parent] {
+            let lock_file = File::open(lock_path).unwrap();
+            let _lock = DirectoryLock::acquire(&lock_file).unwrap();
+            assert!(matches!(snapshot.save(EDIT), Err(Error::Busy)));
+            assert_eq!(fs::read(&target).unwrap(), SOURCE.as_bytes());
+        }
+        let inode = fs::metadata(&target).unwrap().ino();
+        assert_eq!(snapshot.save(SOURCE).unwrap(), Save::Unchanged);
+        assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+        assert_eq!(snapshot.save(EDIT).unwrap(), Save::Committed);
+        assert_eq!(fs::read(&target).unwrap(), EDIT.as_bytes());
+    }
+
+    #[test]
+    fn nested_ancestor_replacement_keeps_original_and_replacement_bytes() {
+        for step in [
+            SaveStep::Stage,
+            SaveStep::Write,
+            SaveStep::TempSync,
+            SaveStep::Rename,
+        ] {
+            for alias in [false, true] {
+                let fixture = Fixture::new();
+                let ancestor = fixture.root.join("A");
+                let path = "A/deep/Note.md";
+                fs::create_dir_all(ancestor.join("deep")).unwrap();
+                fs::write(fixture.root.join(path), SOURCE).unwrap();
+                fs::write(fixture.root.join(NAME), "duplicate basename").unwrap();
+                let directory = File::open(&fixture.root).unwrap();
+                let snapshot = EditableSource::capture(&fixture.root, &directory, path).unwrap();
+                let moved = fixture.scratch().join("moved");
+                let outside = fixture.scratch().join("outside");
+                fs::create_dir_all(outside.join("deep")).unwrap();
+                fs::write(outside.join("deep").join(NAME), SOURCE).unwrap();
+                let result = snapshot.save_with(EDIT, |at| {
+                    if at == step {
+                        fs::rename(&ancestor, &moved)?;
+                        if alias {
+                            symlink(&outside, &ancestor)?;
+                        } else {
+                            fs::rename(&outside, &ancestor)?;
+                        }
+                    }
+                    Ok(())
+                });
+                assert!(matches!(result, Err(Error::Stale)), "{step:?}, {alias}");
+                for parent in [moved, ancestor] {
+                    let deep = parent.join("deep");
+                    assert_eq!(fs::read(deep.join(NAME)).unwrap(), SOURCE.as_bytes());
+                    assert_eq!(fs::read_dir(deep).unwrap().count(), 1);
+                }
+                if alias {
+                    assert!(read_bound_note(&fixture.root, &directory, path).is_err());
+                    assert!(EditableSource::capture(&fixture.root, &directory, path).is_err());
+                }
+                assert_eq!(
+                    fs::read_to_string(fixture.root.join(NAME)).unwrap(),
+                    "duplicate basename"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replaced_ancestor_is_stale_even_when_the_original_leaf_is_reused() {
+        let fixture = Fixture::new();
+        let root = &fixture.root;
+        let path = "A/deep/Note.md";
+        fs::create_dir_all(root.join("A/deep")).unwrap();
+        fs::write(root.join(path), SOURCE).unwrap();
+        let directory = File::open(root).unwrap();
+        let snapshot = EditableSource::capture(root, &directory, path).unwrap();
+
+        fs::rename(root.join("A"), root.join("moved")).unwrap();
+        fs::create_dir(root.join("A")).unwrap();
+        fs::rename(root.join("moved/deep"), root.join("A/deep")).unwrap();
+
+        let reopened = EditableSource::capture(root, &directory, path).unwrap();
+        assert!(!snapshot.same_base(&reopened));
+        assert!(matches!(snapshot.save(EDIT), Err(Error::Stale)));
+        assert_eq!(fs::read(root.join(path)).unwrap(), SOURCE.as_bytes());
+        assert_eq!(reopened.save(EDIT).unwrap(), Save::Committed);
     }
 
     #[test]

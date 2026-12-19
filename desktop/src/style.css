@@ -312,3 +312,27 @@ mark {
 @media (forced-colors: active) {
   mark { background: Highlight; color: HighlightText; text-decoration-color: HighlightText; forced-color-adjust: none; }
 }
+
+.reading-column.wide-reading { max-width: none; }
+.open-notes, .open-note { display: flex; gap: .25rem; }
+.open-notes { flex-wrap: wrap; margin-block-end: 1rem; }
+.open-note { max-width: 100%; }
+.open-note > button:first-child { overflow-wrap: anywhere; }
+.open-note [aria-current="true"] { font-weight: 700; text-decoration: underline; }
+.note-split, .edit-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.edit-source label { display: block; margin-block-end: .5rem; }
+.side-preview { min-width: 0; overflow-wrap: anywhere; }
+.side-preview h3 { margin-block-start: 0; }
+.reading-column, .active-note, .beside-note { container-type: inline-size; }
+.beside-note { min-width: 0; overflow-wrap: anywhere; }
+.beside-note > h2 { margin-block-start: 0; }
+@container (max-width: 40rem) {
+  .edit-split, .note-split { grid-template-columns: minmax(0, 1fr); }
+}
+.note-backlinks { margin-block-start: 1.5rem; }
+.note-backlinks button { overflow-wrap: anywhere; }
+.edit-split .side-preview { max-block-size: 32rem; overflow: auto; }

@@ -10,7 +10,8 @@ mod notebook;
 
 use local_fs::LocalFs;
 use notebook::{
-    Browser, Error, FolderPicker, NoteRead, SaveOutcome, SearchReply, Selection, SourceReply,
+    BacklinkReply, Browser, Error, FolderPicker, NoteRead, SaveOutcome, SearchReply, Selection,
+    SourceReply,
 };
 
 struct NativePicker;
@@ -134,6 +135,21 @@ async fn show_source(
     .map_err(|_| error_code(Error::Internal))?
 }
 
+#[tauri::command]
+async fn note_backlinks(
+    app: AppHandle,
+    session: String,
+    path: String,
+) -> Result<BacklinkReply, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Browser<LocalFs>>()
+            .backlinks(&session, &path)
+            .map_err(error_code)
+    })
+    .await
+    .map_err(|_| error_code(Error::Internal))?
+}
+
 #[derive(Serialize)]
 struct SaveResponse {
     session: String,
@@ -173,7 +189,8 @@ fn main() {
             read_note,
             search_notebook,
             show_source,
-            save_note
+            save_note,
+            note_backlinks
         ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

@@ -34,9 +34,45 @@ the file identity, metadata and full contents before jumping.
 The desktop scan bounds individual reads to 8 MiB, total input to 128 MiB
 and navigation snapshots to 16 MiB. Skipped content is reported as incomplete.
 
-**Edit Source** and **Save** are available for existing root-level notes in a
-fully inspected Notebook. Drafts live in memory. Save preserves LF or uniform
-CRLF, the original UTF-8 BOM, and untouched whitespace. Mixed endings and
+Open notes appear as tabs labeled with their full Notebook-relative paths.
+Switching notes preserves each open draft, including a draft awaiting a Save
+reply or reread. A tab with an open draft is labeled and cannot be closed
+until you finish with the draft. Clean tabs normally reread on selection.
+Open two notes, then choose **Open beside** on the background tab to show
+both at once. Each pane has its own **Edit Source**, live preview, and **Save**
+controls. Command+S on macOS or Ctrl+S on Linux saves the focused editor.
+Selecting the tab for the note already beside you focuses that pane.
+**Close split** leaves its tab and any draft open so you can resume editing.
+Use Tab to reach the split controls. On narrow windows the second pane stacks
+below the first. Changing Notebooks clears the tabs and split after you finish
+with any open drafts.
+
+**Find backlinks** scans the current Notebook's listed files for relative
+Markdown links to the open path. It uses the same supported link syntax as the
+[CLI backlink scanner](../docs/cli/links.md#inspect-relative-markdown-backlinks).
+A note ID is optional in the desktop flow. Rows show the source path and line
+at scan time. Opening a row for a source already displayed beside the current
+note focuses that pane without rereading it and preserves any open draft.
+Rows for other sources open the note in the main pane and reuse its draft if
+one is open. Refresh to recompute the rows, and reopen the Notebook to include
+newly added paths. The scan
+returns up to 50 lines and withholds results on incomplete inspection or
+when its 16 MiB input budget is exhausted.
+
+**Edit Source** and **Save** are available for eligible root and nested notes in
+a fully inspected Notebook. The source editor shows a live preview using the
+same text-only rendering rules as Read. Use Save, Command+S on macOS or Ctrl+S
+on Fedora. Finish IME composition before switching notes or saving. The
+Notebook picker and search stay locked while any draft is open. Folder
+browsing pauses while a draft is visible in the main pane. Window close checks
+for changes and pending writes in all tabs. Drafts live in memory. A save and its canonical reread stay
+with the originating note when you switch away. The native adapter keeps up
+to 32 recent editing snapshots. A revision that has fallen out of this cache
+is rejected as stale. Reread the original and copy the draft before discarding
+it if you want to apply its edits to the new on-disk revision.
+
+Save preserves LF or uniform CRLF, the original UTF-8 BOM, and untouched
+whitespace. Mixed endings and
 standalone carriage returns stay read-only. If the note changes on disk, the
 draft remains available alongside the reread source. An uncertain save requires
 rereading the original note before a retry. If a save acknowledgement is
@@ -47,11 +83,17 @@ lost, a later reread may leave retry blocked even when the original bytes are
 still on disk. The draft remains available to copy.
 
 Use stable, trusted local folders with cooperative writers. Desktop saves share
-the CLI commit protocol and stage and replace files through the selected
-directory descriptor. The final check and atomic rename still have an interval
-in which an uncooperative external writer can change the target. The adapter checks the selected directory's
-device and inode around list and read operations. The core's path-based checks
-have limits under deliberate concurrent replacement or nested mount traversal.
+the Rust commit protocol and stage and replace files relative to the pinned
+parent directory. The editor walks each component from the selected Notebook
+descriptor with symlink following disabled and rechecks every pinned ancestor
+before staging and before rename. A replacement directory or a symlink cannot
+redirect the save to its contents. The filesystem can still race the final
+check and rename if an external actor moves the pinned directory or modifies
+or replaces the target concurrently. The rename is atomic and cannot compare
+the target against the original as part of the replacement. A detected
+detachment after rename requires recovery. The initial listing still uses
+the core's path-based inspection, which has limits
+under deliberate concurrent replacement or nested mount traversal.
 Windows needs a portable filesystem boundary in the Unix-dependent core and
 validation of directory identity, picker behavior, and WebView2.
 

@@ -203,8 +203,8 @@ impl<F: Fn()> NotebookFs for AfterRead<F> {
         LocalFs.list(root)
     }
 
-    fn read(&self, root: &Path, path: &OsStr) -> Result<Vec<u8>, Error> {
-        let result = LocalFs.read(root, path);
+    fn read(&self, root: &Path, identity: &File, path: &OsStr) -> Result<Vec<u8>, Error> {
+        let result = LocalFs.read(root, identity, path);
         self.0();
         result
     }
@@ -262,13 +262,17 @@ fn saves_only_the_bound_snapshot_and_rejects_replay() {
     let browser = Browser::new(LocalFs);
     let selected = select(&browser, &scratch.0);
     let session = &selected.session;
-    assert!(
-        browser
-            .read_note(session, "nested/C.md", None)
-            .unwrap()
-            .revision
-            .is_none()
+    let nested = browser.read_note(session, "nested/C.md", None).unwrap();
+    let nested_revision = nested.revision.unwrap();
+    assert_eq!(
+        browser.save(session, "C.md", &nested_revision, "draft"),
+        Stale
     );
+    assert_eq!(
+        browser.save(session, "nested/C.md", &nested_revision, "nested edit"),
+        Committed
+    );
+    assert_eq!(browser.read(session, "nested/C.md").unwrap(), "nested edit");
     let revision = browser
         .read_note(session, "A.md", None)
         .unwrap()
@@ -292,7 +296,10 @@ fn saves_only_the_bound_snapshot_and_rejects_replay() {
     assert_eq!(browser.save(session, "A.md", &revision, "replay"), Stale);
     assert_eq!(fs::read(scratch.0.join("A.md")).unwrap(), b"draft");
     assert_eq!(fs::read(scratch.0.join("B.md")).unwrap(), b"other");
-    assert_eq!(fs::read(scratch.0.join("nested/C.md")).unwrap(), b"nested");
+    assert_eq!(
+        fs::read(scratch.0.join("nested/C.md")).unwrap(),
+        b"nested edit"
+    );
 
     fs::write(scratch.0.join("bad.md"), [0xff]).unwrap();
     let partial = select(&browser, &scratch.0);
@@ -426,7 +433,7 @@ fn picker_excludes_save_and_supersedes_its_original_session() {
 }
 
 #[test]
-fn recovery_is_busy_during_save_and_an_inflight_read_can_revoke_after_commit() {
+fn recovery_is_busy_during_save_and_an_inflight_read_can_revoke_authorization() {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
@@ -466,8 +473,8 @@ fn recovery_is_busy_during_save_and_an_inflight_read_can_revoke_after_commit() {
             LocalFs.list(root)
         }
 
-        fn read(&self, root: &Path, name: &OsStr) -> Result<Vec<u8>, Error> {
-            LocalFs.read(root, name)
+        fn read(&self, root: &Path, identity: &File, name: &OsStr) -> Result<Vec<u8>, Error> {
+            LocalFs.read(root, identity, name)
         }
 
         fn editable(&self, root: &Path, identity: &File, path: &str) -> Option<EditableSource> {
@@ -502,19 +509,18 @@ fn recovery_is_busy_during_save_and_an_inflight_read_can_revoke_after_commit() {
         let duplicate = browser.save(session, "A.md", &revision, "duplicate");
         let reading = scope.spawn(|| browser.finish_read(request, None));
         checking.recv_timeout(WAIT).unwrap();
-        release.send(()).unwrap();
-
-        assert_eq!(saving.join().unwrap(), SaveOutcome::Committed);
         assert!(matches!(
             reading.join().unwrap(),
             Err(Error::NotebookChanged)
         ));
+        release.send(()).unwrap();
+        assert_eq!(saving.join().unwrap(), SaveOutcome::Invalidated);
         assert!(matches!(reread, Err(Error::PickerBusy)));
         assert!(matches!(picker, Err(Error::PickerBusy)));
         assert_eq!(duplicate, SaveOutcome::Busy);
     });
     assert_eq!(browser.read(session, "A.md"), Err(Error::InactiveSession));
-    assert_eq!(fs::read(scratch.0.join("A.md")).unwrap(), b"draft");
+    assert_eq!(fs::read(scratch.0.join("A.md")).unwrap(), b"original");
 }
 
 #[test]
@@ -586,4 +592,68 @@ fn replacement_root_invalidates_a_ready_save() {
         assert_eq!(fs::read(root.join("A.md")).unwrap(), b"original");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
+}
+
+#[test]
+fn different_paths_publish_in_reverse_order_and_keep_independent_revisions() {
+    use SaveOutcome::*;
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.0.join("A")).unwrap();
+    // Use a distinct ordinary name on filesystems that trim trailing spaces.
+    let other = match fs::create_dir(scratch.0.join("A ")) {
+        Ok(()) => "A ",
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            fs::create_dir(scratch.0.join("B")).unwrap();
+            "B"
+        }
+        Err(error) => panic!("could not prepare second fixture directory: {error}"),
+    };
+    let a = "A/Shared.md";
+    let b = format!("{other}/Shared.md");
+    let b = b.as_str();
+    let original = "\u{feff}# Same 🧭\r\n\tKeep  ";
+    let saved_a_source = "\u{feff}# 第一 🧭\r\n\tKeep  ";
+    let saved_b_source = "\u{feff}# 第二 🧭\r\n\tKeep  ";
+    fs::write(scratch.0.join(a), original).unwrap();
+    fs::write(scratch.0.join(b), original).unwrap();
+    let browser = Browser::new(LocalFs);
+    let session = &select(&browser, &scratch.0).session;
+    let pending_a = browser.begin_read(session, a.into(), 1).unwrap();
+    let read_b = browser
+        .read_ordered(session, b.to_owned(), 2, None)
+        .unwrap();
+    let read_a = browser.finish_read(pending_a, None).unwrap();
+    let a_revision = read_a.revision.unwrap();
+    let b_revision = read_b.revision.unwrap();
+    assert_eq!(browser.save(session, b, &a_revision, "wrong"), Stale);
+    assert_eq!(fs::read(scratch.0.join(b)).unwrap(), original.as_bytes());
+    assert_eq!(
+        browser.save(session, a, &a_revision, saved_a_source),
+        Committed
+    );
+    let saved_a = browser.read_note(session, a, Some(&a_revision)).unwrap();
+    assert_eq!(saved_a.content, saved_a_source);
+    assert_eq!(
+        fs::read(scratch.0.join(a)).unwrap(),
+        saved_a_source.as_bytes()
+    );
+    assert_eq!(fs::read(scratch.0.join(b)).unwrap(), original.as_bytes());
+    assert_eq!(
+        browser.save(session, b, &b_revision, saved_b_source),
+        Committed
+    );
+    assert_eq!(browser.save(session, a, &a_revision, "replay"), Stale);
+    assert_eq!(
+        fs::read(scratch.0.join(a)).unwrap(),
+        saved_a_source.as_bytes()
+    );
+    assert_eq!(
+        fs::read(scratch.0.join(b)).unwrap(),
+        saved_b_source.as_bytes()
+    );
 }
