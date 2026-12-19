@@ -428,13 +428,16 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
     </div>
     <section v-if="sketch.edit.value" ref="sketchPanel" class="sketch-panel"
       tabindex="-1" aria-label="Sketch editor" @focusout="sketch.leavePanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
+      <div role="status">
+        <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
+        <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>
+      </div>
       <SketchPad v-if="sketch.strokes.value" :strokes="sketch.strokes.value"
-        :blocked="sketch.stale.value || sketch.publishing.value" @publish="sketch.publish" />
+        :panel="sketchPanel" :blocked="blocked || sketch.stale.value || sketch.publishing.value"
+        @publish="sketch.publish" />
       <button class="control" type="button" @click="sketch.cancel">
         {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}
       </button>
-      <p v-if="sketch.stale.value" role="status">The original source anchor changed. Reopen the sketch to continue.</p>
-      <p v-else-if="sketch.status.value" role="status">{{ sketch.status.value }}</p>
     </section>
     <div class="edit-split">
       <div class="edit-source">

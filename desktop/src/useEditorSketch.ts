@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { splitsSurrogate, type EditorBinding, type EditorState } from "./markdown-edit";
@@ -10,6 +10,33 @@ interface SketchEdit {
   target: SketchTarget;
   before: EditorState;
   reference: ReturnType<typeof sketchAt>;
+}
+
+const uncertain = "Could not confirm sketch publication. Check the note’s folder for a new rkn-sketch-*.svg before trying again.";
+
+function publicationError(error: unknown) {
+  // Only the native errors known to precede publication can give retry advice.
+  switch (error) {
+    case "source_changed":
+    case "stale_sketch_snapshot":
+      return "The note revision changed. Reopen the note from disk before publishing a sketch.";
+    case "notebook_changed":
+    case "inactive_session":
+    case "unlisted_path":
+      return "The original note is unavailable. Reopen the Notebook and note before publishing a sketch.";
+    case "sketch_busy":
+      return "Sketch publication is busy. Wait a moment, then choose Publish sketch again.";
+    case "invalid_sketch":
+      return "The sketch could not be published as drawn. Erase some ink or undo a stroke before trying again.";
+    case "sketch_name_exists":
+      return "The generated SVG name already exists. Choose Publish sketch again to use a new name.";
+    case "internal":
+      return "The sketch service is unavailable. Reopen the Notebook before trying again.";
+    case "sketch_unavailable":
+      return "Could not write the sketch. Check that the note’s folder is available and writable before trying again.";
+    default:
+      return uncertain;
+  }
 }
 
 export function useEditorSketch(
@@ -43,7 +70,10 @@ export function useEditorSketch(
   }
 
   function checkAnchor() {
-    if (edit.value && !matches(edit.value)) stale.value = true;
+    if (edit.value && !stale.value && !matches(edit.value)) {
+      stale.value = true;
+      if (!publishing.value && status.value !== uncertain) status.value = "";
+    }
   }
 
   watch(() => [binding.sketchTarget, binding.text, writable(), binding.history.undo, binding.history.redo],
@@ -55,7 +85,11 @@ export function useEditorSketch(
     publishing.value = false;
     status.value = "";
   }
-  onBeforeUnmount(close);
+  onMounted(() => window.addEventListener("blur", losePublicationFocus));
+  onBeforeUnmount(() => {
+    window.removeEventListener("blur", losePublicationFocus);
+    close();
+  });
 
   async function open() {
     const input = field.value;
@@ -106,15 +140,25 @@ export function useEditorSketch(
     close();
   }
 
+  function losePublicationFocus() {
+    if (publishing.value) stale.value = true;
+  }
+
   function leavePanel(event: FocusEvent) {
-    if (publishing.value && !panel.value?.contains(event.relatedTarget as Node | null)) {
-      stale.value = true;
-    }
+    if (!panel.value?.contains(event.relatedTarget as Node | null)) losePublicationFocus();
   }
 
   async function publish(ink: readonly Stroke[]) {
     const origin = edit.value;
-    if (!origin || !strokes.value || publishing.value || stale.value || !matches(origin) || !focused(origin)) return;
+    if (!origin || !strokes.value || publishing.value) return;
+    checkAnchor();
+    if (stale.value) return;
+    if (!focused(origin)) {
+      if (status.value !== uncertain) {
+        status.value = "Focus the sketch editor, then choose Publish sketch again.";
+      }
+      return;
+    }
     publishing.value = true;
     status.value = "Publishing sketch…";
 
@@ -128,10 +172,13 @@ export function useEditorSketch(
         throw new Error("Unexpected sketch asset");
       }
       reference = sketchReference(result.asset);
-    } catch {
+    } catch (error) {
+      await nextTick();
       if (edit.value === origin) {
+        stale.value ||= !matches(origin) || !focused(origin);
         publishing.value = false;
-        status.value = "Could not confirm sketch publication.";
+        const message = publicationError(error);
+        status.value = !stale.value || message === uncertain ? message : "";
       }
       return;
     }
@@ -142,7 +189,7 @@ export function useEditorSketch(
       report({ path: origin.target.path, reference });
       if (edit.value === origin) {
         publishing.value = false;
-        status.value = "";
+        status.value = "Sketch published. Copy the reference shown for the original note, then save that note.";
         stale.value = true;
       }
       return;

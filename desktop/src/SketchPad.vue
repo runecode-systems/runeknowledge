@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, triggerRef, watch } from "vue";
-import { HEIGHT, WIDTH, Sketch, sample, strokePath, toolFor, type InkMode, type InkTool, type Stroke } from "./sketch-ink";
+import { HEIGHT, WIDTH, Sketch, sample, strokePath, toolFor, type InkMode, type InkTool, type Point, type Stroke } from "./sketch-ink";
+import { useSketchPen, type PenEvent } from "./useSketchPen";
 
-const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean }>();
+const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean; panel: HTMLElement | null }>();
 const emit = defineEmits<{ publish: [strokes: readonly Stroke[]] }>();
 const sketch = shallowRef(new Sketch(props.strokes));
 const surface = ref<SVGSVGElement | null>(null);
 const mode = ref<InkMode>("pen");
 const tool = ref<InkTool>("draw");
 const status = ref("");
+const mouseHint = "This press was reported as mouse input. Choose Mouse or trackpad for fixed-width drawing with input reported as a mouse.";
+const nativeUnavailable = "Native pen input is unavailable. Mouse or trackpad mode draws at a fixed width with input reported as a mouse.";
 const committed = computed(() => sketch.value.strokes);
 const paths = computed(() => committed.value.map(strokePath));
 const draftPath = computed(() => strokePath(sketch.value.active?.points ?? []));
 
-function pointFor(event: PointerEvent, inverse: DOMMatrix, previousWidth?: number) {
-  const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(inverse);
+function pointFor(clientX: number, clientY: number, inverse: DOMMatrix,
+  pressure: number | null, previousWidth?: number) {
+  const { x, y } = new DOMPoint(clientX, clientY).matrixTransform(inverse);
   if (Number.isFinite(x) && Number.isFinite(y)) {
-    return sample(x, y, mode.value === "pen" ? event.pressure : 0, previousWidth);
+    return sample(x, y, pressure, previousWidth);
   }
 }
 
@@ -34,16 +38,22 @@ function interrupt() {
   const active = sketch.value.active;
   if (active) {
     finish(active.id, "Visible edits kept.");
-    release(active.id);
+    if (active.id !== nativeId) release(active.id);
   }
 }
 
 function down(event: PointerEvent) {
-  const selected = toolFor(event, mode.value, tool.value);
   const svg = surface.value;
-  if (!svg || !selected || sketch.value.active) return;
+  if (!svg || sketch.value.active) return;
+  const selected = nativePen && mode.value === "pen" ? null : toolFor(event, mode.value, tool.value);
+  if (!selected) {
+    if (mode.value === "pen" && event.pointerType === "mouse" && event.button === 0) {
+      status.value = mouseHint;
+    }
+    return;
+  }
   const inverse = svg.getScreenCTM()?.inverse();
-  const point = inverse && pointFor(event, inverse);
+  const point = inverse && pointFor(event.clientX, event.clientY, inverse, domPressure(event));
   if (!point) return;
   try {
     svg.setPointerCapture(event.pointerId);
@@ -51,14 +61,8 @@ function down(event: PointerEvent) {
     status.value = "Pointer capture unavailable. Try a fresh contact.";
     return;
   }
-  if (!sketch.value.begin(event.pointerId, selected, point)) {
-    release(event.pointerId);
-    status.value = "Sketch limit reached. Erase a stroke to make room.";
-    return;
-  }
-  event.preventDefault();
-  status.value = "";
-  triggerRef(sketch);
+  if (begin(event.pointerId, selected, point)) event.preventDefault();
+  else release(event.pointerId);
 }
 
 function move(event: PointerEvent, coalesced = true) {
@@ -71,22 +75,71 @@ function move(event: PointerEvent, coalesced = true) {
   }
   const events = coalesced ? event.getCoalescedEvents?.() : undefined;
   for (const detail of events?.length ? events : [event]) {
-    const point = pointFor(detail, inverse, active.last[2]);
-    if (point) sketch.value.move(event.pointerId, point);
-    if (active.tool === "draw" && active.points.length === active.limit) {
-      finish(active.id, "Stroke limit reached. Lift and start a new stroke.");
-      release(active.id);
-      return;
-    }
+    const point = pointFor(detail.clientX, detail.clientY, inverse, domPressure(detail), active.last[2]);
+    if (point && !append(active.id, point)) return;
   }
   triggerRef(sketch);
 }
+
+function domPressure(event: PointerEvent) {
+  return mode.value === "pen" && event.pressure > 0 ? event.pressure : null;
+}
+
+function begin(id: number, selected: InkTool, point: Point) {
+  if (!sketch.value.begin(id, selected, point)) {
+    status.value = "Sketch limit reached. Erase a stroke to make room.";
+    return false;
+  }
+  status.value = "";
+  triggerRef(sketch);
+  return true;
+}
+
+function append(id: number, point: Point) {
+  const active = sketch.value.active;
+  if (active?.id !== id) return false;
+  sketch.value.move(id, point);
+  if (active.tool === "draw" && active.points.length === active.limit) {
+    finish(id, "Stroke limit reached. Lift and start a new stroke.");
+    if (id !== nativeId) release(id);
+    return false;
+  }
+  return true;
+}
+
+// Native and DOM samples share the SVG inverse, ink limits, and undo history.
+// DOM pointer IDs are non-negative. The native route owns one contact at a time.
+const nativeId = -1;
+function nativeEvent(event: PenEvent, inverse: DOMMatrix) {
+  if (event.phase === "up") {
+    finish(nativeId);
+    return;
+  }
+  if (event.phase === "cancel") {
+    finish(nativeId, "Input canceled. Visible edits kept.");
+    return;
+  }
+  const point = pointFor(event.x, event.y, inverse, event.pressure);
+  if (!point) return;
+  if (event.phase === "down" && !sketch.value.active) {
+    begin(nativeId, event.eraser ? "erase" : tool.value, point);
+  } else if (event.phase === "move" && sketch.value.active?.id === nativeId && append(nativeId, point)) {
+    triggerRef(sketch);
+  }
+}
+
+const nativePen = useSketchPen(surface, () => props.panel, () => !props.blocked && mode.value === "pen",
+  nativeEvent, () => finish(nativeId, "Input canceled. Visible edits kept."),
+  () => { status.value = nativeUnavailable; });
 
 watch(() => props.blocked, blocked => { if (blocked) interrupt(); });
 
 function changeMode(event: Event) {
   interrupt();
   mode.value = (event.target as HTMLSelectElement).value === "mouse" ? "mouse" : "pen";
+  if (mode.value === "mouse" && (status.value === mouseHint || status.value === nativeUnavailable)) {
+    status.value = "";
+  }
 }
 
 function history(redo: boolean) {
@@ -109,8 +162,8 @@ function publish(event: MouseEvent) {
     <legend>Sketch tools</legend>
     <div class="modes">
       <label>Input <select :value="mode" @change="changeMode">
-        <option value="pen">Pen only</option>
-        <option value="mouse">Mouse or trackpad</option>
+        <option value="pen">Pen only (pressure when available)</option>
+        <option value="mouse">Mouse or trackpad (fixed width)</option>
       </select></label>
       <button class="control" type="button" :aria-pressed="tool === 'draw'"
         @click="interrupt(); tool = 'draw'">Draw</button>
@@ -132,6 +185,6 @@ function publish(event: MouseEvent) {
     <path v-for="(path, index) in paths" :key="index" :d="path" />
     <path :d="draftPath" />
   </svg>
-  <p v-if="status" role="status">{{ status }}</p>
+  <div role="status"><p v-if="status">{{ status }}</p></div>
   <button class="primary" type="button" :aria-disabled="blocked" @click="publish">Publish sketch</button>
 </template>

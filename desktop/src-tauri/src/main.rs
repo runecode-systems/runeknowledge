@@ -4,6 +4,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
 
 mod draft_commands;
+#[cfg(target_os = "linux")]
+mod linux_sketch_pen;
 mod local_fs;
 #[cfg(target_os = "macos")]
 mod macos_history_menu;
@@ -244,6 +246,8 @@ fn main() {
             draft_commands::update_draft,
             sketch_commands::publish_sketch,
             sketch_commands::read_sketch,
+            #[cfg(target_os = "linux")]
+            linux_sketch_pen::set_sketch_pen,
             #[cfg(target_os = "macos")]
             macos_history_menu::set_markdown_history_menu
         ])

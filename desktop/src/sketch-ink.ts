@@ -23,8 +23,8 @@ export function toolFor(event: Pick<PointerEvent, "pointerType" | "button" | "bu
   return event.button === 0 ? tool : null;
 }
 
-export function sample(x: number, y: number, pressure: number, previousWidth = MOUSE_WIDTH): Point {
-  const width = Number.isFinite(pressure) && pressure > 0
+export function sample(x: number, y: number, pressure: number | null, previousWidth = MOUSE_WIDTH): Point {
+  const width = pressure !== null && Number.isFinite(pressure) && pressure >= 0
     ? Math.round(MIN_WIDTH + Math.min(1, pressure) * (MAX_WIDTH - MIN_WIDTH))
     : previousWidth;
   return [

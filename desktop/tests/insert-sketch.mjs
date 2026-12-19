@@ -16,6 +16,18 @@ function takeCall(ui, command) {
   return call;
 }
 
+function drawingSurface(ui, t) {
+  const svg = ui.nodes().find(node => node.tag === "svg" && node.props["aria-label"] === "Sketch drawing surface");
+  svg.getScreenCTM = () => ({ inverse: () => ({}) });
+  const originalDOMPoint = globalThis.DOMPoint;
+  globalThis.DOMPoint = class {
+    constructor(x, y) { this.x = x; this.y = y; }
+    matrixTransform() { return this; }
+  };
+  t.after(() => { globalThis.DOMPoint = originalDOMPoint; });
+  return svg;
+}
+
 test("sketch codec checks the complete canonical file and accepts only bare sibling assets", () => {
   const strokes = decode(ink);
   assert.equal(encode(strokes), ink);
@@ -82,14 +94,7 @@ test("new sketch publishes visible pen work as one source transaction before exp
   assert.equal(field.value, source);
   assert.equal(ui.focused, field);
   await ui.button("Insert Sketch").props.onClick();
-  const svg = ui.nodes().find(node => node.tag === "svg" && node.props["aria-label"] === "Sketch drawing surface");
-  svg.getScreenCTM = () => ({ inverse: () => ({}) });
-  const originalDOMPoint = globalThis.DOMPoint;
-  globalThis.DOMPoint = class {
-    constructor(x, y) { this.x = x; this.y = y; }
-    matrixTransform() { return this; }
-  };
-  t.after(() => { globalThis.DOMPoint = originalDOMPoint; });
+  const svg = drawingSurface(ui, t);
   const pen = { pointerType: "pen", button: 0, buttons: 1, pointerId: 1, clientX: 10, clientY: 20,
     pressure: 0.4, preventDefault() {} };
   svg.props.onPointerdown({ ...pen, pointerType: "touch" });
@@ -121,6 +126,39 @@ test("new sketch publishes visible pen work as one source transaction before exp
   await saving;
 });
 
+test("mouse-classified input gets a hint in Pen only and inks after selecting fixed-width mode", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await editableNote(ui, "Original");
+  await ui.button("Insert Sketch").props.onClick();
+  const svg = drawingSurface(ui, t);
+  const input = ui.nodes().find(node => node.tag === "select" && node.props.value === "pen");
+  const status = svg.parent.children.slice(svg.parent.children.indexOf(svg) + 1)
+    .find(node => node.props.role === "status");
+  const press = { pointerType: "mouse", button: 0, buttons: 1, pointerId: 1,
+    clientX: 10, clientY: 20, pressure: 0.4, preventDefault() {} };
+  const release = { ...press, buttons: 0, clientX: 20, clientY: 25, pressure: 0 };
+
+  svg.props.onPointerdown(press);
+  assert.equal(svg.hasPointerCapture(1), false);
+  svg.props.onPointerup(release);
+  await nextTick();
+  assert.equal(input.props.value, "pen");
+  assert.ok(!svg.children.some(path => path.props.d));
+  assert.match(status.children.find(node => node.tag === "p").text,
+    /reported as mouse input.*Mouse or trackpad/);
+
+  input.props.onChange({ target: { value: "mouse" } });
+  await nextTick();
+  assert.ok(!status.children.some(node => node.tag === "p"));
+  svg.props.onPointerdown(press);
+  assert.equal(svg.hasPointerCapture(1), true);
+  svg.props.onPointerup(release);
+  ui.button("Publish sketch").props.onClick();
+  assert.equal(takeCall(ui, "publish_sketch").args.svg,
+    encode([[sample(10, 20, null), sample(20, 25, null)]]));
+});
+
 test("reopening reads the addressed asset and replaces only the exact selected reference", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -148,6 +186,103 @@ test("reopening reads the addressed asset and replaces only the exact selected r
   assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection],
     [reference.length + 1, source.length, "backward"]);
 });
+
+test("publish with a moved anchor explains how to reopen without calling native code", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "Original");
+  field.setSelectionRange(3, 3, "none");
+  await ui.button("Insert Sketch").props.onClick();
+  // Some selection changes are only discovered by the publish preflight.
+  field.setSelectionRange(1, 2, "backward");
+  ui.button("Publish sketch").props.onClick();
+  await nextTick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(field.value, "Original");
+  assert.equal(ui.button("Publish sketch").props["aria-disabled"], true);
+  assert.ok(ui.nodes().some(node => /anchor changed.*Cancel the sketch.*open it again/.test(node.text)));
+});
+
+test("focus preflight and native busy feedback leave the ink available for a safe retry", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const source = sketchReference(oldAsset);
+  const field = await editableNote(ui, source);
+  field.setSelectionRange(12, 12, "none");
+  const opening = ui.button("Insert Sketch").props.onClick();
+  await nextTick();
+  takeCall(ui, "read_sketch").resolve({ svg: ink });
+  await opening;
+  await nextTick();
+  const svg = ui.nodes().find(node => node.props["aria-label"] === "Sketch drawing surface");
+  const panel = ui.nodes().find(node => node.props["aria-label"] === "Sketch editor");
+  const status = panel.children.find(node => node.props.role === "status");
+  assert.ok(ui.nodes().indexOf(status) < ui.nodes().indexOf(svg));
+  const publish = ui.button("Publish sketch");
+  const publishClick = () => publish.props.onClick({ currentTarget: publish });
+
+  const document = field.ownerDocument;
+  document.hasFocus = () => false;
+  publishClick();
+  await nextTick();
+  assert.equal(ui.calls.length, 0);
+  assert.match(status.children[0].text, /Focus the sketch editor.*Publish sketch again/);
+
+  document.hasFocus = () => true;
+  publishClick();
+  const busy = takeCall(ui, "publish_sketch");
+  await nextTick();
+  assert.equal(status.children[0].text, "Publishing sketch…");
+  busy.reject("sketch_busy");
+  await new Promise(setImmediate);
+  assert.match(status.children[0].text, /busy.*Wait a moment.*Publish sketch again/);
+  assert.equal(field.value, source);
+  assert.ok(svg.children.some(path => path.props.d?.startsWith("M")));
+  assert.equal(publish.props["aria-disabled"], false);
+
+  publishClick();
+  const retry = takeCall(ui, "publish_sketch");
+  assert.deepEqual(retry.args, busy.args);
+  assert.equal(retry.args.svg, ink);
+  retry.resolve({ asset: newAsset });
+  await new Promise(setImmediate);
+  assert.equal(field.value, sketchReference(newAsset));
+  assert.equal(ui.calls.length, 0);
+});
+
+for (const [race, failure] of [
+  ["selection moved", "sketch_busy"],
+  ["panel focus moved", "sketch_name_exists"],
+  ["window blurred and refocused", "sketch_busy"],
+  ["selection moved", "unknown_failure"],
+]) {
+  test(`publication failure ${failure} after ${race} shows the applicable recovery`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const field = await editableNote(ui, "Original");
+    field.setSelectionRange(3, 3, "none");
+    await ui.button("Insert Sketch").props.onClick();
+    const panel = ui.focused;
+    const status = panel.children.find(node => node.props.role === "status");
+    const publish = ui.button("Publish sketch");
+    publish.props.onClick();
+    const pending = takeCall(ui, "publish_sketch");
+    if (race === "selection moved") field.setSelectionRange(1, 2, "backward");
+    if (race === "panel focus moved") field.focus();
+    if (race === "window blurred and refocused") {
+      await ui.dispatch("blur");
+      await ui.dispatch("focus");
+    }
+    pending.reject(failure);
+    await new Promise(setImmediate);
+    assert.match(status.children[0].text, failure === "unknown_failure"
+      ? /Check the note’s folder for a new rkn-sketch/
+      : /Cancel the sketch and open it again at the intended insertion point/);
+    assert.equal(publish.props["aria-disabled"], true);
+    assert.equal(field.value, "Original");
+    assert.equal(ui.calls.length, 0);
+  });
+}
 
 test("invalid SVG, invalid asset replies, and canceled reads leave the source untouched", async t => {
   const ui = mount();
@@ -184,6 +319,7 @@ test("invalid SVG, invalid asset replies, and canceled reads leave the source un
   takeCall(ui, "publish_sketch").resolve({ asset: "../" + newAsset });
   await new Promise(setImmediate);
   assert.equal(field.value, unsafe);
+  assert.ok(ui.nodes().some(node => /Check the note’s folder for a new rkn-sketch-\*\.svg before trying again/.test(node.text)));
   assert.ok(!ui.nodes().some(node => node.props["aria-label"] === "Sketch reference for A.md"));
 });
 
@@ -219,6 +355,8 @@ for (const race of ["selection", "text changed and undone", "IME", "explicit Sav
     assert.deepEqual([field.value, field.selectionStart, field.selectionEnd, field.selectionDirection, ui.focused], before);
     assert.equal(ui.nodes().find(node => node.props["aria-label"] === "Sketch reference for A.md")?.props.value,
       sketchReference(newAsset));
+    assert.ok(ui.nodes().some(node => /Sketch published\. Copy the reference shown/.test(node.text)));
+    assert.equal(ui.button("Publish sketch").props["aria-disabled"], true);
     assert.equal(ui.calls.length, 0);
   });
 }
@@ -262,4 +400,130 @@ test("split editors publish independently and a closed pane reports its late ass
   assert.equal(left.value, "Same");
   assert.equal(ui.nodes().find(node => node.props["aria-label"] === "Sketch reference for B.md")?.props.value,
     sketchReference(newAsset));
+});
+
+test("Linux SketchPad routes pressure, eraser, clipping and split focus through one native contact", async t => {
+  const ui = mount("Linux x86_64", false, true);
+  const originalDOMPoint = globalThis.DOMPoint;
+  globalThis.DOMPoint = class {
+    constructor(x, y) { this.x = x; this.y = y; }
+    matrixTransform({ left, top }) { return { x: this.x - left, y: this.y - top }; }
+  };
+  t.after(() => {
+    ui.unmount();
+    globalThis.DOMPoint = originalDOMPoint;
+  });
+  const left = await editableNote(ui, "Source");
+  const split = await splitChoice(ui, "A.md", "B.md");
+  const opening = split.props.onClick();
+  takeCall(ui, "read_note").resolve({ session: "1", path: "B.md", revision: "right", content: "Other" });
+  await opening;
+  await ui.button("Edit Source").props.onClick();
+  const right = ui.nodes().find(node => node.props.id === "beside-source-draft");
+  const insert = field => field.parent.parent.parent.children[0].children.find(node => node.text === "Insert Sketch");
+  const canvas = () => ui.nodes().filter(node => node.props["aria-label"] === "Sketch drawing surface").at(-1);
+  let offset = 10;
+  function geometry(svg) {
+    svg.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: offset, f: 20,
+      inverse: () => ({ left: offset, top: 20 }) });
+    svg.getBoundingClientRect = () => ({ left: offset - 1, top: 19, right: 501, bottom: 301 });
+  }
+  function arm() {
+    const call = takeCall(ui, "set_sketch_pen");
+    assert.deepEqual(call.args.bounds, { left: offset, top: 20, right: 501, bottom: 301 });
+    call.resolve();
+    const receive = call.args.channel.onmessage;
+    const generation = call.args.generation;
+    let sequence = 0;
+    return {
+      generation,
+      send(phase, point = {}, overrides = {}) {
+        receive({ phase, generation, sequence: ++sequence, ...point, ...overrides });
+      },
+      inject: receive,
+    };
+  }
+  function disarm(generation) {
+    const call = takeCall(ui, "set_sketch_pen");
+    assert.deepEqual(call.args, { generation });
+    call.resolve();
+  }
+  const point = (x, y, pressure, eraser = false) => ({ x, y, pressure, eraser });
+
+  await insert(left).props.onClick();
+  const svg = canvas();
+  geometry(svg);
+  await ui.frame();
+  const initial = arm();
+  // Layout can shift before a refresh frame or a scroll/resize event.
+  offset = 12;
+  initial.send("down", point(20, 40, 1));
+  const first = arm();
+  assert.ok(!svg.children.some(path => path.props.d));
+  for (const pointerType of ["mouse", "touch", "pen"]) {
+    svg.props.onPointerdown({ pointerType, pointerId: 1, button: 0, buttons: 1 });
+    assert.equal(svg.hasPointerCapture(1), false);
+  }
+  first.inject({ phase: "down", generation: first.generation - 1, sequence: 1, ...point(20, 40, 1) });
+  first.inject({ phase: "down", generation: first.generation, sequence: 2, ...point(20, 40, 1) });
+  first.send("down", point(20, 40, 0));
+  first.send("move", point(30, 45, 0.5));
+  first.send("move", point(40, 50, 0.9));
+  first.send("up");
+  first.send("down", point(80, 80, 0.2));
+  first.send("up");
+  first.send("down", point(80, 80, 0.3, true));
+  first.send("up");
+  await nextTick();
+  assert.equal(svg.children.filter(path => path.props.d).length, 1);
+  ui.button("Undo stroke").props.onClick();
+  await nextTick();
+  assert.equal(svg.children.filter(path => path.props.d).length, 2);
+  ui.button("Redo stroke").props.onClick();
+  first.send("down", point(110, 70, 0.44));
+
+  // A scroll moves the viewBox. The older route and its terminal message
+  // cannot update the newer generation, including during pane transfer.
+  offset = 15;
+  await ui.dispatch("scroll");
+  const updated = arm();
+  first.send("move", point(120, 70, 1));
+  first.send("up");
+  right.focus();
+  disarm(updated.generation);
+  await insert(right).props.onClick();
+  geometry(canvas());
+  await ui.frame();
+  const beside = arm();
+  updated.send("down", point(150, 60, 1));
+  assert.equal(canvas().children.some(path => path.props.d), false);
+  ui.button("Close split").props.onClick();
+  await nextTick();
+  disarm(beside.generation);
+
+  svg.parent.focus();
+  await ui.frame();
+  const returned = arm();
+  returned.send("move", point(70, 100, 1)); // No contact to resume.
+  returned.send("down", point(500.5, 300.5, 0.1));
+  returned.send("cancel");
+  returned.send("move", point(90, 100, 1));
+  returned.send("down", point(100, 100, 0.7));
+  returned.send("move", point(110, 105, 0.8));
+  returned.send("up");
+  const mode = ui.nodes().find(node => node.tag === "select" && node.props.value === "pen");
+  mode.props.onChange({ target: { value: "mouse" } });
+  disarm(returned.generation);
+  const mouse = { pointerType: "mouse", pointerId: 2, button: 0, buttons: 1,
+    clientX: 200, clientY: 100, pressure: 0.9, preventDefault() {} };
+  svg.props.onPointerdown(mouse);
+  svg.props.onPointerup(mouse);
+  ui.button("Publish sketch").props.onClick();
+  const publish = takeCall(ui, "publish_sketch");
+  const strokes = decode(publish.args.svg);
+  assert.deepEqual(strokes.map(stroke => stroke.map(point => point[2])), [[14, 44, 68], [40], [20], [56, 62], [30]]);
+  assert.deepEqual(strokes[3].map(point => point.slice(0, 2)), [[850, 800], [950, 850]]);
+  assert.deepEqual(strokes[0].map(point => point.slice(0, 2)), [[80, 200], [180, 250], [280, 300]]);
+  publish.resolve({ asset: newAsset });
+  await new Promise(setImmediate);
 });

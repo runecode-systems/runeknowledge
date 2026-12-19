@@ -13,6 +13,7 @@ fn main() {
         "publish_sketch",
         "read_sketch",
         "set_markdown_history_menu",
+        "set_sketch_pen",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to build desktop application metadata");
