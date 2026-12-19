@@ -71,6 +71,30 @@ to 32 recent editing snapshots. A revision that has fallen out of this cache
 is rejected as stale. Reread the original and copy the draft before discarding
 it if you want to apply its edits to the new on-disk revision.
 
+In a source editor, **Commands** opens the Markdown palette. Use Command on
+macOS or Ctrl on Fedora with these keys.
+
+| Action | Keys |
+| --- | --- |
+| Open Commands | Shift+P |
+| Set or toggle headings 1–6 | 1–6 |
+| Bold | B |
+| Bullet list | Shift+8 |
+| Numbered list | Shift+7 |
+| Checklist | Shift+9 |
+| Link | K |
+| Fenced code block | Shift+C |
+| Undo / Redo | Z / Shift+Z |
+
+Use Tab and Shift+Tab in the palette, Enter or Space to apply a command,
+and Escape to return to the source selection. Each note keeps its own recent
+Undo and Redo steps while its draft is open, including across tab changes
+and split closure. A command or completed IME composition is one step.
+Short runs of typing or deletion are grouped into single steps.
+Finishing Save or discarding the draft clears its history. Undo and Redo
+affect the draft text and selection, and a save conflict still requires
+rereading or discarding the draft.
+
 Save preserves LF or uniform CRLF, the original UTF-8 BOM, and untouched
 whitespace. Mixed endings and
 standalone carriage returns stay read-only. If the note changes on disk, the
@@ -127,7 +151,7 @@ pkg-config --modversion webkit2gtk-4.1 wayland-client
 From `desktop/`, with the locked inputs available offline:
 
 ```sh
-npm ci --offline --no-audit --no-fund
+npm ci --offline --include=optional --no-audit --no-fund
 npm run check
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked --offline
@@ -141,8 +165,9 @@ from the repository root with `cargo build --locked --offline --bin rkn` and
 
 ## Verification
 
-With the existing desktop dependencies available, run the headless reader
-checks from `desktop/` using Node 26.
+With the existing desktop dependencies available, run the headless renderer
+checks from `desktop/` using Node 24 or later. Node 22.22.3 also works.
+`reader.test.mjs` loads all renderer workflow suites.
 
 ```sh
 node --test tests/reader.test.mjs

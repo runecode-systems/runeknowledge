@@ -151,8 +151,9 @@ target/debug/rkn read "$notebook" 'Projects/Atlas/種.md'
 4. Repeat the partial inspection and replaced-root cases from the smoke test
    while browsing folders. Verify the warning persists during browsing and
    an invalidated note read or failed replacement clears the previous paths.
-   With a root draft active, verify folder actions and note switches are
-   disabled and the draft remains bound to its original note. Discard the draft.
+   With an ordinary root draft active, verify folder actions are disabled.
+   Switch to another note and back, then verify the original draft is still
+   available. Discard it.
 5. Browse to a folder and search for a phrase in a different folder. Open
    the second match with **Show source** and check the highlighted source
    line. Switch between **Read** and **Source**, then use **Show containing
@@ -316,6 +317,60 @@ printf '%s\n' "$notebook"
    screen reader. With a saved note, close a background tab, then the
    active tab. Verify the next remaining tab opens. Close the split and
    reopen the Notebook to verify the tabs and backlink results clear.
+
+## Markdown commands and draft history
+
+Start with a fresh disposable Notebook from [Explicit source save](#explicit-source-save).
+Use the embedded desktop build. Record the revision, OS, WebView and cases
+observed. Use Command on macOS and Ctrl on Fedora.
+
+1. Edit `Root.md` and select `first 🧭` backwards. Open **Commands** with
+   Shift+P plus the platform modifier, Tab through the choices, and press
+   Escape. Check that the editor returns with the selection intact. Open
+   the palette again and apply **Bold**. The selected text should remain
+   inside the markers. Use the controls and the modifier with Z and Shift+Z
+   to undo and redo. Check native Edit-menu or context-menu history where
+   available. Try the remaining commands using their displayed shortcuts
+   with a caret and a selection. Check a multiline list ending at the next
+   line's start and a fenced block wrapping existing backticks. At 550 × 370,
+   open the palette using the keyboard. Check that Tab reaches each choice,
+   the focused command remains visible, and Escape returns focus to the
+   textarea with its selection and scroll intact. On macOS, check that Ctrl+B
+   and Ctrl+K retain their native textarea behavior.
+2. Undo back to the starting draft and apply only Bold to `first 🧭`.
+   Before pressing **Save**, compare the disk file to the original below.
+   Then save and compare the exact bytes on disk and through a CLI read.
+
+   ```sh
+   printf '\357\273\277first 🧭\r\n\tlast line  ' > "$trial/Authoring original.md"
+   cmp "$trial/Authoring original.md" "$notebook/Root.md" # before Save
+
+   printf '\357\273\277**first 🧭**\r\n\tlast line  ' > "$trial/Authoring expected.md"
+   cmp "$trial/Authoring expected.md" "$notebook/Root.md" # after Save
+   target/debug/rkn read "$notebook" Root.md > "$trial/Authoring read.md"
+   cmp "$trial/Authoring expected.md" "$trial/Authoring read.md"
+   ```
+3. Edit both identical `Shared.md` fixtures using **Open beside**. Type a
+   short run in the first pane and apply Bold. Edit the second pane last,
+   then focus the first textarea. Press the platform Undo shortcut once
+   and check that only Bold is removed. Press it again to remove the typing
+   run. Redo twice and check that typing returns before Bold. Confirm the
+   second pane stays unchanged throughout and can still undo its own edit.
+   Repeat with consecutive Backspace presses and check that moving the caret
+   starts a new undo step. Try native history from the Edit menu or context
+   menu with focus in the first pane after editing the second. The second
+   pane must retain its text and undo step. Switch tabs, close the split,
+   reopen it, and check selection and scroll after Undo and Redo.
+4. Commit Japanese IME text and check that one Undo removes the whole
+   composition, including the final text. Start another composition and
+   cancel it. Check that cancellation adds no undo step. Try formatting,
+   keyboard and native history, and Save during composition. Check that
+   the draft and textarea agree and that history resumes after composition.
+   Discard both drafts and compare each file with `"$trial/Shared original.md"`.
+5. Apply a command to `Conflict.md` and repeat the external change and reread
+   procedure above. Undo and redo inside the draft and confirm Save remains
+   disabled and the external comparison is still shown. Discard and start
+   editing again. Undo should be unavailable in the new draft.
 
 ## Literal search and Show source
 

@@ -59,6 +59,11 @@ export function pathGroups(paths: readonly string[]): PathGroup[] {
   return groups;
 }
 
+export type FolderNavigation =
+  | { kind: "folder"; path: string | null }
+  | { kind: "containing-folder" }
+  | { kind: "up" };
+
 interface Folder {
   parent: string;
   children: PathEntry[];

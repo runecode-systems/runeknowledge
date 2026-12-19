@@ -10,6 +10,7 @@
     "allow-show-source",
     "allow-save-note",
     "allow-note-backlinks",
+    "allow-set-markdown-history-menu",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-destroy"

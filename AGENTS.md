@@ -39,6 +39,21 @@ copy for any check that writes files.
   applicable. Preserve bytes outside the edit. Reread canonical Markdown
   before retrying a write with an uncertain outcome.
 
+## File size and cohesion
+
+Around 400–500 lines, review whether a file still has one clear responsibility.
+Use this as a review prompt without a hard limit. Split along ownership and
+lifecycle boundaries, and keep related invariants and failure handling together.
+When a PR adds to an already-large file, briefly explain in the PR why the
+changes belong there or extract the relevant responsibility.
+
+Keep desktop navigation and Notebook replacement in the shell, share per-note
+document state across panes, and keep DOM refs and focus handling with the
+components that own the elements.
+
+Group renderer tests by workflow, share the production-component harness, and
+preserve cross-feature scenarios and test discovery.
+
 ## Review and handoff
 
 Keep diffs narrow and use comments to explain constraints or failure modes
