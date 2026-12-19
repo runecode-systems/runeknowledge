@@ -47,7 +47,8 @@ function down(event: PointerEvent) {
   if (!svg || sketch.value.active) return;
   const selected = nativePen && mode.value === "pen" ? null : toolFor(event, mode.value, tool.value);
   if (!selected) {
-    if (mode.value === "pen" && event.pointerType === "mouse" && event.button === 0) {
+    // WebKit can report an unclaimed physical pen press as a DOM mouse press.
+    if (!nativePen && mode.value === "pen" && event.pointerType === "mouse" && event.button === 0) {
       status.value = mouseHint;
     }
     return;

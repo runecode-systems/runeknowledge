@@ -402,8 +402,13 @@ test("split editors publish independently and a closed pane reports its late ass
     sketchReference(newAsset));
 });
 
-test("Linux SketchPad routes pressure, eraser, clipping and split focus through one native contact", async t => {
-  const ui = mount("Linux x86_64", false, true);
+test("Linux sketch accepts first contact and pen reentry, with one native split owner", async t => {
+  let offset = 10;
+  const ui = mount("Linux x86_64", false, svg => {
+    svg.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: offset, f: 20,
+      inverse: () => ({ left: offset, top: 20 }) });
+    svg.getBoundingClientRect = () => ({ left: offset - 1, top: 19, right: 501, bottom: 301 });
+  });
   const originalDOMPoint = globalThis.DOMPoint;
   globalThis.DOMPoint = class {
     constructor(x, y) { this.x = x; this.y = y; }
@@ -422,12 +427,6 @@ test("Linux SketchPad routes pressure, eraser, clipping and split focus through 
   const right = ui.nodes().find(node => node.props.id === "beside-source-draft");
   const insert = field => field.parent.parent.parent.children[0].children.find(node => node.text === "Insert Sketch");
   const canvas = () => ui.nodes().filter(node => node.props["aria-label"] === "Sketch drawing surface").at(-1);
-  let offset = 10;
-  function geometry(svg) {
-    svg.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: offset, f: 20,
-      inverse: () => ({ left: offset, top: 20 }) });
-    svg.getBoundingClientRect = () => ({ left: offset - 1, top: 19, right: 501, bottom: 301 });
-  }
   function arm() {
     const call = takeCall(ui, "set_sketch_pen");
     assert.deepEqual(call.args.bounds, { left: offset, top: 20, right: 501, bottom: 301 });
@@ -452,9 +451,24 @@ test("Linux SketchPad routes pressure, eraser, clipping and split focus through 
 
   await insert(left).props.onClick();
   const svg = canvas();
-  geometry(svg);
-  await ui.frame();
+  // The first press arrives before an animation frame or any tool click.
   const initial = arm();
+  initial.send("down", point(80, 80, 0.2));
+  initial.send("up");
+  await nextTick();
+  assert.equal(svg.children.filter(path => path.props.d).length, 1);
+  // Move focus outside the canvas and return directly with the pen.
+  left.focus();
+  await ui.frame();
+  assert.equal(ui.calls.length, 0);
+  initial.send("down", point(120, 80, 0.3));
+  initial.send("up");
+  await nextTick();
+  assert.equal(svg.children.filter(path => path.props.d).length, 2);
+  ui.button("Undo stroke").props.onClick();
+  ui.button("Undo stroke").props.onClick();
+  await nextTick();
+  assert.equal(svg.children.filter(path => path.props.d).length, 0);
   // Layout can shift before a refresh frame or a scroll/resize event.
   offset = 12;
   initial.send("down", point(20, 40, 1));
@@ -464,6 +478,8 @@ test("Linux SketchPad routes pressure, eraser, clipping and split focus through 
     svg.props.onPointerdown({ pointerType, pointerId: 1, button: 0, buttons: 1 });
     assert.equal(svg.hasPointerCapture(1), false);
   }
+  await nextTick();
+  assert.ok(!ui.nodes().some(node => /reported as mouse input/.test(node.text)));
   first.inject({ phase: "down", generation: first.generation - 1, sequence: 1, ...point(20, 40, 1) });
   first.inject({ phase: "down", generation: first.generation, sequence: 2, ...point(20, 40, 1) });
   first.send("down", point(20, 40, 0));
@@ -490,10 +506,10 @@ test("Linux SketchPad routes pressure, eraser, clipping and split focus through 
   first.send("move", point(120, 70, 1));
   first.send("up");
   right.focus();
-  disarm(updated.generation);
-  await insert(right).props.onClick();
-  geometry(canvas());
   await ui.frame();
+  assert.equal(ui.calls.length, 0);
+  await insert(right).props.onClick();
+  disarm(updated.generation);
   const beside = arm();
   updated.send("down", point(150, 60, 1));
   assert.equal(canvas().children.some(path => path.props.d), false);
@@ -502,8 +518,27 @@ test("Linux SketchPad routes pressure, eraser, clipping and split focus through 
   disarm(beside.generation);
 
   svg.parent.focus();
+  await nextTick();
+  const reselected = arm();
+  await ui.dispatch("blur");
+  disarm(reselected.generation);
   await ui.frame();
+  assert.equal(ui.calls.length, 0);
+  await ui.dispatch("focus");
+  const visible = arm();
+  svg.ownerDocument.hidden = true;
+  await ui.dispatch("visibilitychange");
+  disarm(visible.generation);
+  await ui.frame();
+  assert.equal(ui.calls.length, 0);
+  svg.ownerDocument.hidden = false;
+  await ui.dispatch("visibilitychange");
   const returned = arm();
+  const hitTest = svg.ownerDocument.elementFromPoint;
+  svg.ownerDocument.elementFromPoint = () => left;
+  returned.send("down", point(100, 100, 1));
+  returned.send("up");
+  svg.ownerDocument.elementFromPoint = hitTest;
   returned.send("move", point(70, 100, 1)); // No contact to resume.
   returned.send("down", point(500.5, 300.5, 0.1));
   returned.send("cancel");
@@ -518,8 +553,13 @@ test("Linux SketchPad routes pressure, eraser, clipping and split focus through 
     clientX: 200, clientY: 100, pressure: 0.9, preventDefault() {} };
   svg.props.onPointerdown(mouse);
   svg.props.onPointerup(mouse);
+  mode.props.onChange({ target: { value: "pen" } });
+  await nextTick();
+  const beforePublish = arm();
   ui.button("Publish sketch").props.onClick();
   const publish = takeCall(ui, "publish_sketch");
+  await nextTick();
+  disarm(beforePublish.generation);
   const strokes = decode(publish.args.svg);
   assert.deepEqual(strokes.map(stroke => stroke.map(point => point[2])), [[14, 44, 68], [40], [20], [56, 62], [30]]);
   assert.deepEqual(strokes[3].map(point => point.slice(0, 2)), [[850, 800], [950, 850]]);

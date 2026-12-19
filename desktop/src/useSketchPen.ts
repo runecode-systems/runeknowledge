@@ -1,5 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { onBeforeUnmount, watch, type Ref } from "vue";
+import { onBeforeUnmount, shallowRef, watch, type Ref } from "vue";
 import { HEIGHT, WIDTH } from "./sketch-ink";
 
 type Bounds = { left: number; top: number; right: number; bottom: number };
@@ -12,8 +12,29 @@ export type PenEvent =
 type Message = (PenEvent | { phase: "disarmed" }) & { generation: number; sequence: number };
 
 let nextGeneration = 0;
+const owner = shallowRef<{ panel: HTMLElement }>();
+
+function usesNativePen() {
+  return /Linux/.test(navigator.platform) && isTauri();
+}
+
+export function useSketchPenOwner(panel: Ref<HTMLElement | null>) {
+  if (!usesNativePen()) return;
+  watch(panel, (current, _, onCleanup) => {
+    if (current) onCleanup(() => {
+      if (owner.value?.panel === current) owner.value = undefined;
+    });
+  }, { flush: "sync" });
+  return () => {
+    // Opening or focusing a sketch panel selects it. Focus elsewhere does
+    // not transfer ownership, including to the other pane's source field.
+    if (panel.value) owner.value = { panel: panel.value };
+  };
+}
 
 function geometry(svg: SVGSVGElement) {
+  const style = window.getComputedStyle(svg);
+  if (style.visibility !== "visible" || Number(style.opacity) === 0) return;
   const viewport = window.visualViewport;
   if (viewport && (viewport.scale !== 1 || viewport.offsetLeft || viewport.offsetTop)) return;
   const viewportWidth = viewport?.width ?? window.innerWidth;
@@ -61,17 +82,18 @@ export function useSketchPen(
   interrupt: () => void,
   unavailable: () => void,
 ) {
-  if (!/Linux/.test(navigator.platform) || !isTauri()) return false;
+  if (!usesNativePen()) return false;
 
   let route: { generation: number; key: string; channel: Channel<Message> } | undefined;
   let frame = 0;
   let failedKey: string | undefined;
+  let blurred = false;
 
-  function focusedSurface() {
+  function armedSurface() {
     const svg = surface.value;
     const doc = svg?.ownerDocument;
-    if (enabled() && svg?.isConnected && doc?.hasFocus() && !doc.hidden &&
-        panel()?.contains(doc.activeElement)) return svg;
+    if (owner.value?.panel === panel() && enabled() && svg?.isConnected &&
+        !blurred && doc?.hasFocus() && !doc.hidden) return svg;
   }
 
   function detach(disarm: boolean) {
@@ -84,7 +106,7 @@ export function useSketchPen(
   }
 
   function refresh() {
-    const svg = focusedSurface();
+    const svg = armedSurface();
     const current = svg && geometry(svg);
     if (!svg || !current) {
       detach(true);
@@ -108,7 +130,7 @@ export function useSketchPen(
       }
       // Layout and clipping can change between frames without a scroll or resize
       // event. Recheck before accepting ink against the armed GTK bounds.
-      const live = focusedSurface() === svg && geometry(svg);
+      const live = armedSurface() === svg && geometry(svg);
       if (!live || live.key !== current.key) {
         refresh();
         return;
@@ -132,30 +154,32 @@ export function useSketchPen(
 
   function tick() {
     frame = 0;
-    refresh();
-    if (focusedSurface()) frame = window.requestAnimationFrame(tick);
+    start();
   }
 
-  function schedule() {
-    if (!frame && focusedSurface()) frame = window.requestAnimationFrame(tick);
+  function start() {
+    // Send the initial bounds as soon as the rendered refs are ready.
+    // Animation frames track later layout changes.
+    refresh();
+    if (!frame && armedSurface()) frame = window.requestAnimationFrame(tick);
   }
 
   function gainedFocus() {
+    blurred = false;
     failedKey = undefined;
-    schedule();
+    start();
   }
 
-  function lostFocus(event: FocusEvent) {
-    if (event.type === "blur" || !panel()?.contains(event.relatedTarget as Node | null)) detach(true);
+  function lostFocus() {
+    blurred = true;
+    detach(true);
   }
 
-  watch([surface, panel, enabled], () => {
-    if (!focusedSurface()) detach(true);
-    gainedFocus();
+  watch([surface, panel, enabled, owner], () => {
+    failedKey = undefined;
+    start();
   }, { flush: "post" });
   watch(enabled, value => { if (!value) detach(true); }, { flush: "sync" });
-  window.addEventListener("focusin", gainedFocus);
-  window.addEventListener("focusout", lostFocus);
   window.addEventListener("focus", gainedFocus);
   window.addEventListener("blur", lostFocus);
   window.addEventListener("scroll", refresh, true);
@@ -165,14 +189,15 @@ export function useSketchPen(
   const document = window.document;
   function visibilityChanged() {
     if (document.hidden) detach(true);
-    else gainedFocus();
+    else {
+      failedKey = undefined;
+      start();
+    }
   }
   document.addEventListener("visibilitychange", visibilityChanged);
   onBeforeUnmount(() => {
     detach(true);
     if (frame) window.cancelAnimationFrame(frame);
-    window.removeEventListener("focusin", gainedFocus);
-    window.removeEventListener("focusout", lostFocus);
     window.removeEventListener("focus", gainedFocus);
     window.removeEventListener("blur", lostFocus);
     window.removeEventListener("scroll", refresh, true);

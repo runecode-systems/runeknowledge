@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from "vue";
 import NoteReader from "./NoteReader.vue";
 import SketchPad from "./SketchPad.vue";
 import { useEditorSketch } from "./useEditorSketch";
+import { useSketchPenOwner } from "./useSketchPen";
 import type { SketchNotice } from "./sketch-reference";
 import {
   appendTransaction, applyCommand, markdownCommands, replay, transaction,
@@ -50,6 +51,7 @@ const sketch = useEditorSketch(binding, field,
     restore(after, true);
   }, notice => props.reportSketch(notice, notebookLabel));
 const { panel: sketchPanel, toggle: sketchToggle } = sketch;
+const activateSketchPen = useSketchPenOwner(sketchPanel);
 
 function keepSketchFocus(event: MouseEvent) {
   const target = event.target as HTMLElement;
@@ -427,7 +429,8 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       </button>
     </div>
     <section v-if="sketch.edit.value" ref="sketchPanel" class="sketch-panel"
-      tabindex="-1" aria-label="Sketch editor" @focusout="sketch.leavePanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
+      tabindex="-1" aria-label="Sketch editor" @focusin="activateSketchPen"
+      @focusout="sketch.leavePanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
       <div role="status">
         <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
         <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>

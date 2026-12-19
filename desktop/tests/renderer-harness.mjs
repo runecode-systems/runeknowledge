@@ -32,7 +32,8 @@ const renderedText = node => node.text + node.children.map(renderedText).join(""
 const macKeys = { metaKey: true, ctrlKey: false };
 const linuxKeys = { metaKey: false, ctrlKey: true };
 
-function mount(platform = "MacIntel", nativeHistoryMenu = false, nativePen = false) {
+function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry) {
+  const nativePen = !!sketchGeometry;
   Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: platform });
   const root = { children: [] };
   const calls = [];
@@ -57,7 +58,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, nativePen = fal
   }
   function node(tag, text = "") {
     let captured;
-    return markRaw({
+    const element = markRaw({
       tag, text, children: [], props: {},
       ownerDocument: document,
       get clientWidth() { return viewport; },
@@ -77,18 +78,16 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, nativePen = fal
           for (let target = previous; target; target = target.parent) {
             target.props?.onFocusout?.({ target: previous, currentTarget: target, relatedTarget: this });
           }
+          if (previous && nativePen) dispatch("focusout", { type: "focusout", relatedTarget: this });
         }
         focused = this;
-        if (previous !== this && nativePen) {
-          dispatch("focusout", { type: "focusout", relatedTarget: this });
-          dispatch("focusin", { type: "focusin" });
-        }
         if (previous !== this) this.props.onFocus?.();
         let stopped = false;
         const event = { target: this, stopPropagation() { stopped = true; } };
         for (let target = this; target && !stopped; target = target.parent) {
           if (typeof target.props?.onFocusin === "function") target.props.onFocusin(event);
         }
+        if (previous !== this && nativePen && !stopped) dispatch("focusin", { type: "focusin", target: this });
       },
       setSelectionRange(start, end, direction) {
         this.selectionStart = start;
@@ -110,6 +109,8 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, nativePen = fal
         });
       },
     });
+    if (tag === "svg") sketchGeometry?.(element);
+    return element;
   }
   function remove(child) {
     if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
@@ -160,6 +161,9 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, nativePen = fal
       return { matches: viewport <= 576 };
     },
     getComputedStyle(element) {
+      if (nativePen && element !== document.documentElement) {
+        return { visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible" };
+      }
       assert.equal(element, document.documentElement);
       return { fontSize: "16px" };
     },
