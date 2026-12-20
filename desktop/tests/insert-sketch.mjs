@@ -56,6 +56,8 @@ test("sketch codec checks the complete canonical file and accepts only bare sibl
   assert.equal(sketchAt(reference, range(1, reference.length)), undefined);
   assert.equal(sketchAt(reference.replace("[Sketch]", "[An alternate label]"), range(4)), undefined);
   assert.equal(sketchAt("\\" + reference, range(3)), undefined);
+  assert.deepEqual(sketchAt("\\\\" + reference, range(2, 2 + reference.length)),
+    { from: 2, to: 2 + reference.length, asset: oldAsset });
 });
 
 test("sketch gesture history preserves an interrupted stroke and groups an eraser sweep", () => {
@@ -202,6 +204,45 @@ test("mouse-classified input gets a hint in Pen only and inks after selecting fi
     encode([[sample(10, 20, null), sample(20, 25, null)]]));
 });
 
+for (const interruption of ["panel departure", "window blur"]) {
+  test(`a DOM stroke ends on ${interruption} and can be undone once`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const field = await editableNote(ui, "Original");
+    await ui.button("Insert Sketch").props.onClick();
+    const svg = drawingSurface(ui, t);
+    const press = { pointerType: "pen", button: 0, buttons: 1, pointerId: 1,
+      clientX: 10, clientY: 20, pressure: 0.4, preventDefault() {} };
+    const paths = () => svg.children.map(path => path.props.d).filter(Boolean);
+    svg.props.onPointerdown(press);
+    svg.props.onPointermove({ ...press, clientX: 20 });
+    await nextTick();
+    const visible = paths();
+    assert.equal(visible.length, 1);
+    if (interruption === "panel departure") field.focus();
+    else await ui.dispatch("blur");
+    assert.equal(svg.hasPointerCapture(1), false);
+    svg.props.onPointermove({ ...press, clientX: 70 });
+    svg.props.onPointerup({ ...press, clientX: 80 });
+    await nextTick();
+    assert.deepEqual(paths(), visible);
+    const undo = ui.button("Undo stroke");
+    assert.equal(undo.props.disabled, false);
+    undo.props.onClick();
+    await nextTick();
+    assert.deepEqual(paths(), []);
+    assert.equal(undo.props.disabled, true);
+
+    await ui.dispatch("focus");
+    svg.parent.focus();
+    const fresh = { ...press, clientX: 90 };
+    svg.props.onPointerdown(fresh);
+    svg.props.onPointerup(fresh);
+    await nextTick();
+    assert.equal(paths().length, 1);
+  });
+}
+
 test("reopening reads the addressed asset and replaces only the exact selected reference", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -276,18 +317,21 @@ test("focus preflight and native busy feedback leave the ink available for a saf
   const busy = takeCall(ui, "publish_sketch");
   await nextTick();
   assert.equal(status.children[0].text, "Publishing sketch…");
-  busy.reject("sketch_busy");
-  await new Promise(setImmediate);
-  assert.match(status.children[0].text, /busy.*Wait a moment.*Publish sketch again/);
-  assert.equal(field.value, source);
-  assert.ok(svg.children.some(path => path.props.d?.startsWith("M")));
-  assert.equal(publish.props["aria-disabled"], false);
+  let attempt = busy;
+  for (const code of ["sketch_busy", "picker_busy"]) {
+    attempt.reject(code);
+    await new Promise(setImmediate);
+    assert.equal(status.children[0].text, "Sketch publication is busy. Wait a moment, then choose Publish sketch again.");
+    assert.equal(field.value, source);
+    assert.ok(svg.children.some(path => path.props.d?.startsWith("M")));
+    assert.equal(publish.props["aria-disabled"], false);
 
-  publishClick();
-  const retry = takeCall(ui, "publish_sketch");
-  assert.deepEqual(retry.args, busy.args);
-  assert.equal(retry.args.svg, ink);
-  retry.resolve({ asset: newAsset });
+    publishClick();
+    attempt = takeCall(ui, "publish_sketch");
+    assert.deepEqual(attempt.args, busy.args);
+  }
+  assert.equal(attempt.args.svg, ink);
+  attempt.resolve({ asset: newAsset });
   await new Promise(setImmediate);
   assert.equal(field.value, sketchReference(newAsset));
   assert.equal(ui.calls.length, 0);
@@ -452,6 +496,63 @@ test("split editors publish independently and a closed pane reports its late ass
     sketchReference(newAsset));
 });
 
+test("a closed split reports uncertain publication for the original note without altering the remaining draft", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const left = await editableNote(ui, "Left");
+  const split = await splitChoice(ui, "A.md", "B.md");
+  const opening = split.props.onClick();
+  takeCall(ui, "read_note").resolve({ session: "1", path: "B.md", revision: "right", content: "Right" });
+  await opening;
+  await ui.button("Edit Source").props.onClick();
+  const right = ui.nodes().find(node => node.props.id === "beside-source-draft");
+  const insert = right.parent.parent.parent.children[0].children.find(node => node.text === "Insert Sketch");
+  await insert.props.onClick();
+  ui.button("Publish sketch").props.onClick();
+  const pending = takeCall(ui, "publish_sketch");
+  await ui.button("Close split").props.onClick();
+  left.focus();
+  editInput(left, "insertText", "Left draft", 10);
+  await nextTick();
+  pending.reject("sketch_publication_uncertain");
+  await new Promise(setImmediate);
+  const notices = ui.nodes().find(node => node.props["aria-label"] === "Sketch publication notices");
+  assert.match(ui.nodes().find(node => notices.contains(node) && node.props.role === "status")?.text,
+    /B\.md in Fictional Notebook.*Check the note’s folder/);
+  assert.equal(left.value, "Left draft");
+  assert.equal(left.selectionStart, 10);
+  assert.equal(ui.focused, left);
+  assert.ok(!ui.nodes().some(node => node.props["aria-label"] === "Sketch reference for B.md"));
+  assert.equal(ui.calls.length, 0);
+});
+
+test("a late malformed publish reply keeps its Notebook label after editor close and replacement", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await editableNote(ui, "Original");
+  await ui.button("Insert Sketch").props.onClick();
+  ui.button("Publish sketch").props.onClick();
+  const pending = takeCall(ui, "publish_sketch");
+  await ui.button("Cancel").props.onClick();
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve({ session: "2", paths: ["A.md"], diagnosticCount: 0, label: "Replacement Notebook" });
+  await picking;
+  const opening = ui.button("A.md").props.onClick();
+  takeCall(ui, "read_note").resolve({ session: "2", path: "A.md", revision: "replacement", content: "Replacement" });
+  await opening;
+  await ui.button("Edit Source").props.onClick();
+  const field = ui.nodes().find(node => node.tag === "textarea");
+  const focus = ui.focused;
+  pending.resolve({ asset: "" });
+  await new Promise(setImmediate);
+  const notices = ui.nodes().find(node => node.props["aria-label"] === "Sketch publication notices");
+  assert.match(ui.nodes().find(node => notices.contains(node) && node.props.role === "status")?.text,
+    /A\.md in Fictional Notebook.*Check the note’s folder/);
+  assert.equal(field.value, "Replacement");
+  assert.equal(ui.focused, focus);
+  assert.equal(ui.calls.length, 0);
+});
+
 test("Linux sketch accepts first contact and pen reentry, with one native split owner", async t => {
   let offset = 10;
   const ui = mount("Linux x86_64", false, svg => {
@@ -508,9 +609,18 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   await nextTick();
   assert.equal(svg.children.filter(path => path.props.d).length, 1);
   // Move focus outside the canvas and return directly with the pen.
+  initial.send("down", point(100, 80, 0.3));
+  await nextTick();
+  const interrupted = svg.children.map(path => path.props.d).filter(Boolean);
   left.focus();
+  initial.send("move", point(300, 80, 1));
+  initial.send("up");
   await ui.frame();
   assert.equal(ui.calls.length, 0);
+  assert.deepEqual(svg.children.map(path => path.props.d).filter(Boolean), interrupted);
+  ui.button("Undo stroke").props.onClick();
+  await nextTick();
+  assert.equal(svg.children.filter(path => path.props.d).length, 1);
   initial.send("down", point(120, 80, 0.3));
   initial.send("up");
   await nextTick();
@@ -519,6 +629,32 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   ui.button("Undo stroke").props.onClick();
   await nextTick();
   assert.equal(svg.children.filter(path => path.props.d).length, 0);
+
+  // Native reentry can start while keyboard focus is still on the source.
+  assert.equal(ui.focused, left);
+  initial.send("down", point(140, 80, 0.4));
+  await nextTick();
+  const ink = () => svg.children.map(path => path.props.d).filter(Boolean);
+  const beforeDeparture = ink();
+  assert.equal(beforeDeparture.length, 1);
+  right.focus();
+  initial.send("move", point(300, 80, 1));
+  initial.send("up");
+  await ui.frame();
+  assert.deepEqual(ink(), beforeDeparture);
+  assert.equal(ui.calls.length, 0);
+  const undo = ui.button("Undo stroke");
+  undo.props.onClick();
+  await nextTick();
+  assert.deepEqual(ink(), []);
+  assert.equal(undo.props.disabled, true);
+  initial.send("down", point(150, 80, 0.5));
+  initial.send("up");
+  await nextTick();
+  assert.equal(ink().length, 1);
+  undo.props.onClick();
+  await nextTick();
+
   // Layout can shift before a refresh frame or a scroll/resize event.
   offset = 12;
   initial.send("down", point(20, 40, 1));
@@ -570,7 +706,15 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   svg.parent.focus();
   await nextTick();
   const reselected = arm();
+  reselected.send("down", point(160, 80, 0.4));
+  await nextTick();
+  const beforeBlur = svg.children.map(path => path.props.d).filter(Boolean);
   await ui.dispatch("blur");
+  reselected.send("move", point(300, 80, 1));
+  reselected.send("up");
+  await nextTick();
+  assert.deepEqual(svg.children.map(path => path.props.d).filter(Boolean), beforeBlur);
+  ui.button("Undo stroke").props.onClick();
   disarm(reselected.generation);
   await ui.frame();
   assert.equal(ui.calls.length, 0);

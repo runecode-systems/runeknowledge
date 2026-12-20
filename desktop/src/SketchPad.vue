@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, triggerRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, triggerRef, watch } from "vue";
 import { HEIGHT, WIDTH, Sketch, sample, strokePath, toolFor, type InkMode, type InkTool, type Point, type Stroke } from "./sketch-ink";
 import { useSketchPen, type PenEvent } from "./useSketchPen";
 
@@ -41,6 +41,10 @@ function interrupt() {
     if (active.id !== nativeId) release(active.id);
   }
 }
+
+defineExpose({ interrupt });
+onMounted(() => window.addEventListener("blur", interrupt));
+onBeforeUnmount(() => window.removeEventListener("blur", interrupt));
 
 function down(event: PointerEvent) {
   const svg = surface.value;

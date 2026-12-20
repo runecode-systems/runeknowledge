@@ -24,6 +24,7 @@ function publicationError(error: unknown) {
     case "inactive_session":
     case "unlisted_path":
       return "The original note is unavailable. Reopen the Notebook and note before publishing a sketch.";
+    case "picker_busy":
     case "sketch_busy":
       return "Sketch publication is busy. Wait a moment, then choose Publish sketch again.";
     case "invalid_sketch":
@@ -147,10 +148,6 @@ export function useEditorSketch(
     if (publishing.value) stale.value = true;
   }
 
-  function leavePanel(event: FocusEvent) {
-    if (!panel.value?.contains(event.relatedTarget as Node | null)) losePublicationFocus();
-  }
-
   async function publish(ink: readonly Stroke[]) {
     const origin = edit.value;
     if (!origin || !strokes.value || publishing.value) return;
@@ -177,11 +174,13 @@ export function useEditorSketch(
       reference = sketchReference(result.asset);
     } catch (error) {
       await nextTick();
+      const message = publicationError(error);
       if (edit.value === origin) {
         stale.value ||= !writable() || !matches(origin) || !focused(origin);
         publishing.value = false;
-        const message = publicationError(error);
         status.value = !stale.value || message === uncertain ? message : "";
+      } else if (message === uncertain) {
+        report({ path: origin.target.path, message });
       }
       return;
     }
@@ -209,5 +208,5 @@ export function useEditorSketch(
     });
   }
 
-  return { edit, strokes, panel, toggle, publishing, stale, status, open, cancel, publish, checkAnchor, leavePanel };
+  return { edit, strokes, panel, toggle, publishing, stale, status, open, cancel, publish, checkAnchor, losePublicationFocus };
 }

@@ -40,7 +40,7 @@ const menuHistory = computed(() => {
     redo: writable ? binding.history.redo.at(-1) : undefined,
   };
 });
-defineExpose({ field, menuHistory, moveMenuHistory });
+defineExpose({ field, menuHistory, moveMenuHistory, interruptSketch });
 
 const notebookLabel = props.notebookLabel;
 const sketch = useEditorSketch(binding, field,
@@ -52,6 +52,18 @@ const sketch = useEditorSketch(binding, field,
   }, notice => props.reportSketch(notice, notebookLabel));
 const { panel: sketchPanel, toggle: sketchToggle } = sketch;
 const activateSketchPen = useSketchPenOwner(sketchPanel);
+const sketchPad = ref<InstanceType<typeof SketchPad> | null>(null);
+
+function interruptSketch() {
+  // End the gesture while keeping the native route available for a fresh contact.
+  sketchPad.value?.interrupt();
+}
+
+function leaveSketchPanel(event: FocusEvent) {
+  if (sketchPanel.value?.contains(event.relatedTarget as Node | null)) return;
+  interruptSketch();
+  sketch.losePublicationFocus();
+}
 
 function keepSketchFocus(event: MouseEvent) {
   const target = event.target as HTMLElement;
@@ -430,12 +442,12 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
     </div>
     <section v-if="sketch.edit.value" ref="sketchPanel" class="sketch-panel"
       tabindex="-1" aria-label="Sketch editor" @focusin="activateSketchPen"
-      @focusout="sketch.leavePanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
+      @focusout="leaveSketchPanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
       <div role="status">
         <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
         <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>
       </div>
-      <SketchPad v-if="sketch.strokes.value" :strokes="sketch.strokes.value"
+      <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
         :panel="sketchPanel" :blocked="commandsBlocked || sketch.stale.value || sketch.publishing.value"
         @publish="sketch.publish" />
       <button class="control" type="button" @click="sketch.cancel">

@@ -23,9 +23,10 @@ const notebook = shallowRef<Notebook | null>(null);
 const tabs = ref<string[]>([]);
 const besidePath = ref<string | null>(null);
 const focusedPane = ref<"primary" | "beside" | null>("primary");
-const sketchNotices = ref<(SketchNotice & { notebookLabel: string })[]>([]);
+const sketchNotices = ref<(SketchNotice & { id: number; notebookLabel: string })[]>([]);
+let nextSketchNoticeId = 0;
 function reportSketch(notice: SketchNotice, notebookLabel: string) {
-  sketchNotices.value.push({ ...notice, notebookLabel });
+  sketchNotices.value.push({ ...notice, id: nextSketchNoticeId++, notebookLabel });
 }
 
 const besideReading = ref(false);
@@ -143,6 +144,12 @@ defineExpose({ protectClose, requestClose });
 
 const primaryEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
 const besideEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
+
+function leavePane(event: FocusEvent, editor: InstanceType<typeof DraftEditor> | null) {
+  const pane = event.currentTarget as HTMLElement;
+  if (!pane.contains(event.relatedTarget as Node | null)) editor?.interruptSketch();
+}
+
 const menuReady = ref(false);
 let menuDisposed = false;
 let unlistenMenu: UnlistenFn | undefined;
@@ -659,12 +666,15 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || hasDrafts" :disabled="hasDrafts" @click="choose">Open Notebook</button>
   </header>
-  <section v-if="sketchNotices.length" :inert="closePending" class="sketch-notices" aria-label="Published sketch references"
+  <section v-if="sketchNotices.length" :inert="closePending" class="sketch-notices" aria-label="Sketch publication notices"
     @focusin="focusedPane = null">
-    <div v-for="(notice, index) in sketchNotices" :key="notice.reference + index">
-      <p role="status">Sketch published for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
-      <input type="text" readonly :value="notice.reference" :aria-label="'Sketch reference for ' + notice.path"
-        @focus="($event.target as HTMLInputElement).select()" />
+    <div v-for="(notice, index) in sketchNotices" :key="notice.id">
+      <template v-if="'reference' in notice">
+        <p role="status">Sketch published for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
+        <input type="text" readonly :value="notice.reference" :aria-label="'Sketch reference for ' + notice.path"
+          @focus="($event.target as HTMLInputElement).select()" />
+      </template>
+      <p v-else role="status">{{ notice.path }} in {{ notice.notebookLabel }}. {{ notice.message }}</p>
       <button class="control" type="button" @click="sketchNotices.splice(index, 1)">Dismiss</button>
     </div>
   </section>
@@ -711,7 +721,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </form>
           <div :class="{ 'note-split': besidePath !== null }">
           <div class="active-note" :role="besidePath !== null && selectedPath !== null ? 'region' : undefined"
-            :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'">
+            :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'"
+            @focusout="leavePane($event, primaryEditor)">
           <NotebookSearch ref="searchView" :state="searchState" :navigation-blocked="navigationBlocked" />
           <template v-if="!resultsVisible">
             <NoteHeading v-if="selectedPath !== null" :path="selectedPath" :notebook-label="notebook.label">
@@ -771,7 +782,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </template>
           </div>
           <section v-if="besidePath !== null" :key="besidePath" ref="besidePane"
-            class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'">
+            class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'"
+            @focusout="leavePane($event, besideEditor)">
             <NoteHeading :path="besidePath" :notebook-label="notebook.label" />
             <div class="modes">
               <button type="button" class="control" :disabled="besideDocument?.composing" @click="closeSplit()">Close split</button>
