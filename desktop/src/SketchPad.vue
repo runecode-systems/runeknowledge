@@ -42,7 +42,6 @@ function interrupt() {
   }
 }
 
-defineExpose({ interrupt });
 onMounted(() => window.addEventListener("blur", interrupt));
 onBeforeUnmount(() => window.removeEventListener("blur", interrupt));
 
@@ -147,6 +146,23 @@ function changeMode(event: Event) {
   }
 }
 
+function selectTool(next: InkTool) {
+  interrupt();
+  tool.value = next;
+}
+
+function toolShortcut(event: KeyboardEvent) {
+  if (props.blocked || event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+    || (event.target as HTMLElement | null)?.tagName === "SELECT") return;
+  const key = event.key.toLowerCase();
+  if (key !== "d" && key !== "e") return;
+  event.preventDefault();
+  if (!event.repeat) selectTool(key === "d" ? "draw" : "erase");
+}
+
+defineExpose({ interrupt, toolShortcut });
+
 function history(redo: boolean) {
   if (redo) sketch.value.redo();
   else sketch.value.undo();
@@ -163,22 +179,25 @@ function publish(event: MouseEvent) {
 </script>
 
 <template>
-  <fieldset :disabled="blocked">
-    <legend>Sketch tools</legend>
-    <div class="modes">
-      <label>Input <select :value="mode" @change="changeMode">
+  <fieldset class="sketch-tools" aria-label="Sketch tools" :disabled="blocked">
+    <div class="sketch-tool-group" role="group" aria-label="Ink tool">
+      <button class="control" type="button" aria-keyshortcuts="D" :aria-pressed="tool === 'draw'"
+        @click="selectTool('draw')">Draw <kbd aria-hidden="true">D</kbd></button>
+      <button class="control" type="button" aria-keyshortcuts="E" :aria-pressed="tool === 'erase'"
+        @click="selectTool('erase')">Erase <kbd aria-hidden="true">E</kbd></button>
+    </div>
+    <div class="sketch-tool-group" role="group" aria-label="Stroke history">
+      <button class="control" type="button" aria-label="Undo stroke" :disabled="!!sketch.active || !sketch.past.length"
+        @click="history(false)">Undo</button>
+      <button class="control" type="button" aria-label="Redo stroke" :disabled="!!sketch.active || !sketch.future.length"
+        @click="history(true)">Redo</button>
+    </div>
+    <label class="sketch-input">Input
+      <select :value="mode" @change="changeMode">
         <option value="pen">Pen only (pressure when available)</option>
         <option value="mouse">Mouse or trackpad (fixed width)</option>
-      </select></label>
-      <button class="control" type="button" :aria-pressed="tool === 'draw'"
-        @click="interrupt(); tool = 'draw'">Draw</button>
-      <button class="control" type="button" :aria-pressed="tool === 'erase'"
-        @click="interrupt(); tool = 'erase'">Erase stroke</button>
-      <button class="control" type="button" :disabled="!!sketch.active || !sketch.past.length"
-        @click="history(false)">Undo stroke</button>
-      <button class="control" type="button" :disabled="!!sketch.active || !sketch.future.length"
-        @click="history(true)">Redo stroke</button>
-    </div>
+      </select>
+    </label>
   </fieldset>
   <svg ref="surface" class="sketch-surface" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
     fill="#182525" role="img" aria-label="Sketch drawing surface"
@@ -190,6 +209,11 @@ function publish(event: MouseEvent) {
     <path v-for="(path, index) in paths" :key="index" :d="path" />
     <path :d="draftPath" />
   </svg>
-  <div role="status"><p v-if="status">{{ status }}</p></div>
-  <button class="primary" type="button" :aria-disabled="blocked" @click="publish">Publish sketch</button>
+  <div class="sketch-actions">
+    <button class="primary" type="button" :aria-disabled="blocked" @click="publish">Publish sketch</button>
+    <slot />
+  </div>
+  <p class="sketch-help">Publishing adds an SVG reference to the note draft. The draft has not been
+    written to the note on disk yet.</p>
+  <div class="sketch-status" role="status"><p v-if="status">{{ status }}</p></div>
 </template>

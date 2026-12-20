@@ -196,8 +196,10 @@ test("both palettes meet contrast targets on their actual adjacent surfaces", ()
   for (const [, theme] of themes) {
     const colors = Object.fromEntries([...theme.matchAll(/--([a-z-]+): (#\w{6});/g)]
       .map(([, token, hex]) => [token, luminance(hex)]));
+    colors.ink = luminance("#182525");
     const contrast = (a, b) => (Math.max(colors[a], colors[b]) + .05) / (Math.min(colors[a], colors[b]) + .05);
     assert.ok(contrast("primary-text", "primary-fill") >= 4.5, "welcome button text");
+    assert.ok(contrast("ink", "surface-sketch") >= 4.5, "sketch ink on paper");
     for (const surface of ["surface-canvas", "surface-sidebar", "surface-inset", "surface-selected"]) {
       for (const [token, minimum] of [["text", 4.5], ["text-muted", 4.5], ["focus-ring", 3], ["selection-marker", 3], ["border", 3]]) {
         const ratio = contrast(token, surface);

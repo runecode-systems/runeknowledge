@@ -51,8 +51,8 @@ const sketch = useEditorSketch(binding, field,
     restore(after, true);
   }, notice => props.reportSketch(notice, notebookLabel));
 const { panel: sketchPanel, toggle: sketchToggle } = sketch;
-const activateSketchPen = useSketchPenOwner(sketchPanel);
 const sketchPad = ref<InstanceType<typeof SketchPad> | null>(null);
+const activateSketchPen = useSketchPenOwner(sketchPanel);
 
 function interruptSketch() {
   // End the gesture while keeping the native route available for a fresh contact.
@@ -71,10 +71,13 @@ function keepSketchFocus(event: MouseEvent) {
       sketchPanel.value?.contains(target.ownerDocument.activeElement)) event.preventDefault();
 }
 
-function escapeSketch(event: KeyboardEvent) {
-  if (!event.isComposing && event.keyCode !== 229) {
+function sketchKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape") {
     event.preventDefault();
     sketch.cancel();
+  } else {
+    sketchPad.value?.toolShortcut(event);
   }
 }
 
@@ -425,7 +428,8 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
       <button ref="sketchToggle" class="control" type="button"
         :disabled="commandsBlocked || !binding.sketchTarget" :aria-disabled="!!sketch.edit.value"
-        :aria-expanded="!!sketch.edit.value" @mousedown="keepFieldFocus" @click="sketch.open">Insert Sketch</button>
+        :aria-expanded="!!sketch.edit.value" :aria-controls="sketch.edit.value ? id + '-sketch' : undefined"
+        @mousedown="keepFieldFocus" @click="sketch.open">Insert Sketch</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
         :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
@@ -440,19 +444,21 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         {{ command.label }} <kbd aria-hidden="true">{{ commandShortcut(command, false) }}</kbd>
       </button>
     </div>
-    <section v-if="sketch.edit.value" ref="sketchPanel" class="sketch-panel"
+    <section v-if="sketch.edit.value" :id="id + '-sketch'" ref="sketchPanel" class="sketch-panel"
       tabindex="-1" aria-label="Sketch editor" @focusin="activateSketchPen"
-      @focusout="leaveSketchPanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
-      <div role="status">
+      @focusout="leaveSketchPanel" @keydown="sketchKey" @mousedown="keepSketchFocus">
+      <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
+        :panel="sketchPanel" :blocked="commandsBlocked || sketch.stale.value || sketch.publishing.value"
+        @publish="sketch.publish">
+        <button class="control" type="button" @click="sketch.cancel">
+          {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}
+        </button>
+      </SketchPad>
+      <button v-else class="control" type="button" @click="sketch.cancel">Cancel sketch</button>
+      <div class="sketch-status" role="status" aria-label="Sketch note status">
         <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
         <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>
       </div>
-      <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
-        :panel="sketchPanel" :blocked="commandsBlocked || sketch.stale.value || sketch.publishing.value"
-        @publish="sketch.publish" />
-      <button class="control" type="button" @click="sketch.cancel">
-        {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}
-      </button>
     </section>
     <div class="edit-split">
       <div class="edit-source">
