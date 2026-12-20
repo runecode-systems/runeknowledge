@@ -2,38 +2,51 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import type { Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { splitsSurrogate, type EditorBinding, type EditorState } from "./markdown-edit";
-import { decode, encode, type Stroke } from "./sketch-ink";
-import { isSketchAsset, sketchAt, sketchReference, type SketchNotice, type SketchTarget } from "./sketch-reference";
+import { encode, type Stroke } from "./sketch-ink";
+import { readInk } from "./read-ink";
+import { textareaInkAnchor } from "./ink-window";
+import { inkPlacementLines, placementProblem, type InkPosition } from "./ink-placement";
+import { isSketchAsset, sketchAt, sketchReference, validInkTitle, type InkReference, type SketchNotice, type SketchTarget } from "./sketch-reference";
+
+export type InkPlacement = InkPosition & {
+  target: SketchTarget;
+  source: string;
+  undo: EditorBinding["history"]["undo"];
+  redo: EditorBinding["history"]["redo"];
+};
 
 interface SketchEdit {
   input: HTMLTextAreaElement;
   target: SketchTarget;
   before: EditorState;
-  reference: ReturnType<typeof sketchAt>;
+  reference?: InkReference;
+  attachedText?: string;
+  trigger: HTMLElement;
+  anchor?: { left: number; top: number; bottom: number };
 }
 
-const uncertain = "Could not confirm sketch publication. Check the note’s folder for a new rkn-sketch-*.svg before trying again.";
+const uncertain = "Could not confirm that ink was added. Check the note’s folder for a new rkn-sketch-*.svg before trying again.";
 
 function publicationError(error: unknown) {
   // Only the native errors known to precede publication can give retry advice.
   switch (error) {
     case "source_changed":
     case "stale_sketch_snapshot":
-      return "The note revision changed. Reopen the note from disk before publishing a sketch.";
+      return "The note revision changed. Reopen the note from disk before adding ink.";
     case "notebook_changed":
     case "inactive_session":
     case "unlisted_path":
-      return "The original note is unavailable. Reopen the Notebook and note before publishing a sketch.";
+      return "The original note is unavailable. Reopen the Notebook and note before adding ink.";
     case "sketch_busy":
-      return "Sketch publication is busy. Wait a moment, then choose Publish sketch again.";
+      return "Ink storage is busy. Wait a moment, then try Add to note again.";
     case "invalid_sketch":
-      return "The sketch could not be published as drawn. Erase some ink or undo a stroke before trying again.";
+      return "The ink could not be added as drawn. Erase some ink or undo a stroke before trying again.";
     case "sketch_name_exists":
-      return "The generated SVG name already exists. Choose Publish sketch again to use a new name.";
+      return "The generated SVG name already exists. Choose Add to note again to use a new name.";
     case "internal":
-      return "The sketch service is unavailable. Reopen the Notebook before trying again.";
+      return "The ink service is unavailable. Reopen the Notebook before trying again.";
     case "sketch_unavailable":
-      return "Could not write the sketch. Check that the note’s folder is available and writable before trying again.";
+      return "Could not write the ink. Check that the note’s folder is available and writable before trying again.";
     default:
       return uncertain;
   }
@@ -50,6 +63,9 @@ export function useEditorSketch(
   const edit = shallowRef<SketchEdit>();
   const strokes = shallowRef<readonly Stroke[]>();
   const panel = ref<HTMLElement | null>(null);
+  const title = ref("Ink");
+  const local = shallowRef<ReadonlyMap<string, readonly Stroke[]>>(new Map());
+  function setPanel(element: HTMLElement | null) { panel.value = element; }
   const toggle = ref<HTMLButtonElement | null>(null);
   const publishing = ref(false);
   const stale = ref(false);
@@ -91,23 +107,51 @@ export function useEditorSketch(
     close();
   });
 
-  async function open() {
+  async function open(selected?: InkReference, trigger?: HTMLElement, placement?: InkPlacement) {
     const input = field.value;
     const target = binding.sketchTarget;
     if (edit.value || !input || !target || !writable() || input.value !== binding.text) return;
+    status.value = "";
+    let reference: InkReference | undefined;
+    if (placement) {
+      if (target !== placement.target || placement.source !== binding.text || binding.history.undo !== placement.undo
+        || binding.history.redo !== placement.redo
+        || placementProblem(placement.source, inkPlacementLines(placement.source), placement)) return;
+      input.setSelectionRange(placement.from, placement.to);
+    } else if (selected) {
+      reference = sketchAt(binding.text, { ...snapshot().selection, start: selected.from, end: selected.to });
+      if (!reference || reference.asset !== selected.asset) return;
+      input.setSelectionRange(reference.from, reference.to);
+    } else {
+      const { selection } = snapshot();
+      reference = sketchAt(binding.text, selection);
+      // Direct Add Ink never consumes selected prose. Adding at the caret
+      // follows the same source rules as choosing a point through Insert.
+      if (!reference) {
+        const caret = { from: selection.end, to: selection.end };
+        const problem = placementProblem(binding.text, inkPlacementLines(binding.text), caret);
+        if (problem) { status.value = problem; return; }
+        if (selection.start !== selection.end) input.setSelectionRange(caret.from, caret.to);
+      }
+    }
     const before = snapshot();
     const { start, end } = before.selection;
     if (splitsSurrogate(before.text, start) || splitsSurrogate(before.text, end)) return;
-    if (input.ownerDocument.activeElement !== input) toggle.value?.focus({ preventScroll: true });
+    const entry = trigger ?? input;
+    if (trigger) trigger.focus({ preventScroll: true });
+    else if (input.ownerDocument.activeElement !== input) toggle.value?.focus({ preventScroll: true });
     const active = input.ownerDocument.activeElement;
-    if (active !== input && active !== toggle.value) return;
+    if (active !== input && active !== (trigger ?? toggle.value)) return;
 
-    const reference = sketchAt(before.text, before.selection);
-    const origin = { input, target, before, reference };
+    const anchor = placement?.anchor ?? trigger?.getBoundingClientRect?.() ?? textareaInkAnchor(input) ?? toggle.value?.getBoundingClientRect?.();
+    const attachedText = reference?.anchor ?? (placement && start !== end ? before.text.slice(start, end) : undefined);
+    const origin = { input, target, before, reference, attachedText, anchor, trigger: entry };
+    const cached = reference && local.value.get(reference.asset);
     edit.value = origin;
+    title.value = reference?.title ?? "Ink";
     stale.value = false;
-    strokes.value = reference ? undefined : [];
-    status.value = reference ? "Reading sketch…" : "";
+    strokes.value = cached ?? (reference ? undefined : []);
+    status.value = reference && !cached ? "Opening ink…" : "";
     await nextTick();
     if (edit.value !== origin) return;
     if (stale.value || !matches(origin) || input.ownerDocument.activeElement !== active) {
@@ -115,19 +159,19 @@ export function useEditorSketch(
       return;
     }
     panel.value?.focus({ preventScroll: true });
-    if (!reference || !focused(origin)) return;
+    if (!reference || cached || !focused(origin)) return;
 
     try {
-      const { session, path, revision } = target;
-      const result = await invoke<{ svg: string }>("read_sketch", { session, path, revision, asset: reference.asset });
+      const result = await readInk(target, reference.asset,
+        () => edit.value === origin && !stale.value && matches(origin));
       if (edit.value !== origin || stale.value || !matches(origin)) return;
-      strokes.value = decode(result?.svg);
+      strokes.value = result;
       status.value = "";
     } catch (error) {
       if (edit.value === origin) {
         status.value = error === "sketch_not_linked"
-          ? "Save the note before reopening this sketch."
-          : "Could not open this sketch for the current note revision.";
+          ? "Save the note before reopening this ink."
+          : "Could not open this ink for the current note revision.";
       }
     }
   }
@@ -135,7 +179,7 @@ export function useEditorSketch(
   function cancel() {
     const origin = edit.value;
     if (origin && !stale.value && matches(origin) && focused(origin)) {
-      origin.input.focus({ preventScroll: true });
+      origin.trigger.focus({ preventScroll: true });
     }
     close();
   }
@@ -152,16 +196,17 @@ export function useEditorSketch(
     const origin = edit.value;
     if (!origin || !strokes.value || publishing.value) return;
     checkAnchor();
-    if (stale.value) return;
+    if (stale.value || !validInkTitle(title.value)) return;
     if (!focused(origin)) {
       if (status.value !== uncertain) {
-        status.value = "Focus the sketch editor, then choose Publish sketch again.";
+        status.value = "Focus the ink window, then choose Add to note again.";
       }
       return;
     }
     publishing.value = true;
-    status.value = "Publishing sketch…";
-
+    status.value = "Adding ink…";
+    const submittedTitle = title.value;
+    let asset: string;
     let reference: string;
     try {
       const { session, path, revision } = origin.target;
@@ -171,7 +216,8 @@ export function useEditorSketch(
       if (!isSketchAsset(result?.asset) || result.asset === origin.reference?.asset) {
         throw new Error("Unexpected sketch asset");
       }
-      reference = sketchReference(result.asset);
+      asset = result.asset;
+      reference = sketchReference(asset, submittedTitle, origin.attachedText);
     } catch (error) {
       await nextTick();
       if (edit.value === origin) {
@@ -189,11 +235,15 @@ export function useEditorSketch(
       report({ path: origin.target.path, reference });
       if (edit.value === origin) {
         publishing.value = false;
-        status.value = "Sketch published. Copy the reference shown for the original note, then save that note.";
+        status.value = "Ink was added to disk. Copy the reference shown for the original note, then save that note.";
         stale.value = true;
       }
       return;
     }
+    const cache = new Map(local.value);
+    cache.set(asset, ink);
+    if (cache.size > 16) cache.delete(cache.keys().next().value!);
+    local.value = cache;
     const { before } = origin;
     const from = origin.reference?.from ?? before.selection.start;
     const to = origin.reference?.to ?? before.selection.end;
@@ -206,5 +256,5 @@ export function useEditorSketch(
     });
   }
 
-  return { edit, strokes, panel, toggle, publishing, stale, status, open, cancel, publish, checkAnchor, leavePanel };
+  return { edit, strokes, panel, setPanel, toggle, title, local, publishing, stale, status, open, cancel, publish, checkAnchor, leavePanel };
 }

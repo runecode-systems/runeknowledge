@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, triggerRef, watch } from "vue";
 import { HEIGHT, WIDTH, Sketch, sample, strokePath, toolFor, type InkMode, type InkTool, type Point, type Stroke } from "./sketch-ink";
 import { useSketchPen, type PenEvent } from "./useSketchPen";
 
-const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean; panel: HTMLElement | null }>();
+const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean; cannotPublish?: boolean; panel: HTMLElement | null }>();
 const emit = defineEmits<{ publish: [strokes: readonly Stroke[]] }>();
 const sketch = shallowRef(new Sketch(props.strokes));
 const surface = ref<SVGSVGElement | null>(null);
@@ -88,7 +88,7 @@ function domPressure(event: PointerEvent) {
 
 function begin(id: number, selected: InkTool, point: Point) {
   if (!sketch.value.begin(id, selected, point)) {
-    status.value = "Sketch limit reached. Erase a stroke to make room.";
+    status.value = "Ink limit reached. Erase a stroke to make room.";
     return false;
   }
   status.value = "";
@@ -151,14 +151,14 @@ function selectTool(next: InkTool) {
 function toolShortcut(event: KeyboardEvent) {
   if (props.blocked || event.defaultPrevented || event.isComposing || event.keyCode === 229
     || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-    || (event.target as HTMLElement | null)?.tagName === "SELECT") return;
+    || ["SELECT", "INPUT", "TEXTAREA"].includes((event.target as HTMLElement | null)?.tagName ?? "")) return;
   const key = event.key.toLowerCase();
   if (key !== "d" && key !== "e") return;
   event.preventDefault();
   if (!event.repeat) selectTool(key === "d" ? "draw" : "erase");
 }
 
-defineExpose({ toolShortcut });
+defineExpose({ toolShortcut, interrupt });
 
 function history(redo: boolean) {
   if (redo) sketch.value.redo();
@@ -167,7 +167,7 @@ function history(redo: boolean) {
 }
 
 function publish(event: MouseEvent) {
-  if (!props.blocked) {
+  if (!props.blocked && !props.cannotPublish) {
     (event?.currentTarget as HTMLButtonElement | undefined)?.focus({ preventScroll: true });
     interrupt();
     emit("publish", sketch.value.strokes);
@@ -176,7 +176,8 @@ function publish(event: MouseEvent) {
 </script>
 
 <template>
-  <fieldset class="sketch-tools" aria-label="Sketch tools" :disabled="blocked">
+  <div class="ink-pad">
+  <fieldset class="sketch-tools" aria-label="Ink tools" :disabled="blocked">
     <div class="sketch-tool-group" role="group" aria-label="Ink tool">
       <button class="control" type="button" aria-keyshortcuts="D" :aria-pressed="tool === 'draw'"
         @click="selectTool('draw')">Draw <kbd aria-hidden="true">D</kbd></button>
@@ -197,7 +198,7 @@ function publish(event: MouseEvent) {
     </label>
   </fieldset>
   <svg ref="surface" class="sketch-surface" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
-    fill="#182525" role="img" aria-label="Sketch drawing surface"
+    fill="#182525" role="img" aria-label="Ink drawing surface"
     @pointerdown="!blocked && down($event)" @pointermove="move($event)"
     @pointerup="move($event, false); finish($event.pointerId); release($event.pointerId)"
     @pointercancel="finish($event.pointerId, 'Input canceled. Visible edits kept.')"
@@ -207,10 +208,11 @@ function publish(event: MouseEvent) {
     <path :d="draftPath" />
   </svg>
   <div class="sketch-actions">
-    <button class="primary" type="button" :aria-disabled="blocked" @click="publish">Publish sketch</button>
+    <button class="primary" type="button" :aria-disabled="blocked || cannotPublish" @click="publish">Add to note</button>
     <slot />
   </div>
-  <p class="sketch-help">Publishing adds an SVG reference to the note draft. The draft has not been
+  <p class="sketch-help">Adding ink places an SVG reference in the note draft. The draft has not been
     written to the note on disk yet.</p>
   <div class="sketch-status" role="status"><p v-if="status">{{ status }}</p></div>
+  </div>
 </template>

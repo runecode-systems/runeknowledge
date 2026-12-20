@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import NoteReader from "./NoteReader.vue";
+import FloatingPanel from "./FloatingPanel.vue";
+import InkText from "./InkText.vue";
+import InkInsertPicker from "./InkInsertPicker.vue";
+import InkPlacementSurface from "./InkPlacementSurface.vue";
+import { textareaInkAnchor } from "./ink-window";
+import type { InkPosition } from "./ink-placement";
 import SketchPad from "./SketchPad.vue";
-import { useEditorSketch } from "./useEditorSketch";
+import { useEditorSketch, type InkPlacement } from "./useEditorSketch";
 import { useSketchPenOwner } from "./useSketchPen";
-import type { SketchNotice } from "./sketch-reference";
+import { inkReferences, validInkTitle, type InkReference, type SketchNotice } from "./sketch-reference";
 import {
   appendTransaction, applyCommand, markdownCommands, replay, transaction,
   type EditorBinding, type EditorSelection, type EditorState, type MarkdownCommand, type TextTransaction,
@@ -21,15 +27,38 @@ const props = defineProps<{
   dirty: boolean;
   reportSketch: (notice: SketchNotice, notebookLabel: string) => void;
   notebookLabel: string;
+  inkHost?: HTMLElement | null;
+  activatePane?: () => void;
 }>();
 const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
 const palette = ref<HTMLElement | null>(null);
+const rawMarkdown = ref(false);
+const showInk = ref(false);
+const inkSource = ref<HTMLElement | null>(null);
+const insertButton = ref<HTMLButtonElement | null>(null);
+const insert = shallowRef<{
+  phase: "pick" | "place";
+  trigger: HTMLElement | null;
+  x: number;
+  y: number;
+  source: string;
+  target: InkPlacement["target"];
+  undo: InkPlacement["undo"];
+  redo: InkPlacement["redo"];
+  caret: number;
+}>();
+let pointer: { x: number; y: number } | undefined;
+function trackPointer(event: PointerEvent) {
+  if (event.pointerType === "mouse" || event.pointerType === "pen") pointer = { x: event.clientX, y: event.clientY };
+}
+const hasInk = computed(() => inkReferences(binding.text).length > 0);
+const sourceIsRaw = computed(() => rawMarkdown.value || !hasInk.value);
 const paletteToggle = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
 const enteringPalette = ref(false);
 const blocked = computed(() => props.saving || props.recovering || binding.composing);
-const commandsBlocked = computed(() => blocked.value || !binding.writable() || props.draft.result === "invalidated");
+const editingBlocked = computed(() => blocked.value || !binding.writable() || props.draft.result === "invalidated");
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const fieldFocused = ref(false);
 const menuHistory = computed(() => {
@@ -40,7 +69,7 @@ const menuHistory = computed(() => {
     redo: writable ? binding.history.redo.at(-1) : undefined,
   };
 });
-defineExpose({ field, menuHistory, moveMenuHistory });
+defineExpose({ field, menuHistory, moveMenuHistory, addInkAt, saveDraft });
 
 const notebookLabel = props.notebookLabel;
 const sketch = useEditorSketch(binding, field,
@@ -48,11 +77,93 @@ const sketch = useEditorSketch(binding, field,
   snapshot, (before, after) => {
     breakInputRun();
     record(before, after);
-    restore(after, true);
+    restore(after, sourceIsRaw.value);
+    if (!sourceIsRaw.value) {
+      void nextTick().then(() => {
+        if (usable() && binding.text === after.text && !sketch.edit.value) {
+          inkSource.value?.querySelector<HTMLButtonElement>(`[data-ink-end="${after.selection.start}"]`)?.focus({ preventScroll: true });
+        }
+      });
+    }
   }, notice => props.reportSketch(notice, notebookLabel));
+const commandsUnavailable = computed(() => !sourceIsRaw.value || !!insert.value || !!sketch.edit.value);
+const commandsBlocked = computed(() => editingBlocked.value || commandsUnavailable.value);
+const saveBlocked = computed(() => blocked.value || !!props.draft.result || !!sketch.edit.value || !!insert.value);
+watch(commandsUnavailable, unavailable => {
+  if (unavailable) {
+    open.value = false;
+    paletteEntry = undefined;
+  }
+}, { flush: "sync" });
 const { panel: sketchPanel, toggle: sketchToggle } = sketch;
 const sketchPad = ref<InstanceType<typeof SketchPad> | null>(null);
 const activateSketchPen = useSketchPenOwner(sketchPanel);
+function activateInk() {
+  props.activatePane?.();
+  activateSketchPen?.();
+}
+
+async function toggleRawMarkdown() {
+  rawMarkdown.value = !rawMarkdown.value;
+  await nextTick();
+  if (sourceIsRaw.value && !sketch.edit.value) field.value?.focus({ preventScroll: true });
+}
+
+async function addInk() {
+  if (insert.value) return;
+  if (!sourceIsRaw.value) {
+    rawMarkdown.value = true;
+    await nextTick();
+    field.value?.focus({ preventScroll: true });
+  }
+  await sketch.open();
+}
+
+function addInkAt(placement: InkPlacement, trigger?: HTMLElement) {
+  return sketch.open(undefined, trigger, placement);
+}
+
+function beginInsert(event?: MouseEvent) {
+  const input = field.value;
+  const target = binding.sketchTarget;
+  if (!input || !target || editingBlocked.value || sketch.edit.value || insert.value) return;
+  const document = input.ownerDocument;
+  const trigger = document.activeElement === input ? input
+    : (event?.currentTarget ?? document.activeElement) as HTMLElement | null;
+  const rect = (sourceIsRaw.value ? textareaInkAnchor(input) : undefined) ?? insertButton.value?.getBoundingClientRect?.();
+  const point = event?.detail ? { x: event.clientX, y: event.clientY } : pointer ?? { x: rect?.left ?? 80, y: rect?.bottom ?? 80 };
+  open.value = false;
+  paletteEntry = undefined;
+  insert.value = { phase: "pick", trigger, ...point, target, source: binding.text, caret: selection().end,
+    undo: binding.history.undo, redo: binding.history.redo };
+}
+function closeInsert(restore = true) {
+  const trigger = insert.value?.trigger;
+  insert.value = undefined;
+  if (restore && trigger?.isConnected && binding.current()) void nextTick().then(() => trigger.focus({ preventScroll: true }));
+}
+function chooseInk() {
+  if (insert.value?.phase === "pick") insert.value = { ...insert.value, phase: "place" };
+}
+async function placeInk(position: InkPosition) {
+  const intent = insert.value;
+  if (intent?.phase !== "place") return;
+  closeInsert(false);
+  await nextTick();
+  // A placement belongs only to this precise pane, note snapshot and draft generation.
+  if (usable() && binding.sketchTarget === intent.target && binding.text === intent.source &&
+    binding.history.undo === intent.undo && binding.history.redo === intent.redo) {
+    await addInkAt({ ...position, target: intent.target, source: intent.source, undo: intent.undo, redo: intent.redo },
+      intent.trigger?.isConnected ? intent.trigger : undefined);
+  }
+}
+watch(() => [binding.sketchTarget, binding.text, binding.history.undo, binding.history.redo, editingBlocked.value],
+  () => { if (insert.value) closeInsert(false); }, { flush: "sync" });
+
+function editInk(reference: InkReference, event: MouseEvent) {
+  if (editingBlocked.value || insert.value) return;
+  void sketch.open(reference, event.currentTarget as HTMLElement);
+}
 
 function keepSketchFocus(event: MouseEvent) {
   const target = event.target as HTMLElement;
@@ -169,6 +280,7 @@ function breakInputRun() {
 }
 
 function saveDraft() {
+  if (saveBlocked.value) return;
   breakInputRun();
   if (usable()) return binding.save();
 }
@@ -363,7 +475,12 @@ function shortcut(event: KeyboardEvent) {
   }
   if (!modifier || event.altKey) return;
   const inField = addressed(event);
-  if (!ime && key === "p" && event.shiftKey) {
+  if (!ime && inField && event.code === "KeyL" && event.shiftKey) {
+    event.preventDefault();
+    if (!event.repeat) beginInsert();
+    return;
+  }
+  if (!ime && !commandsBlocked.value && key === "p" && event.shiftKey) {
     const target = event.target as Node | null;
     const inCommands = usable() && target === field.value!.ownerDocument.activeElement
       && (target === paletteToggle.value || palette.value?.contains(target));
@@ -379,6 +496,7 @@ function shortcut(event: KeyboardEvent) {
     return;
   }
   if (ime) return;
+  if (commandsBlocked.value) return;
   const command = markdownCommands.find(item => ("shift" in item)
     ? event.shiftKey && item.key === event.code
     : !event.shiftKey && item.shortcut.toLowerCase() === key);
@@ -399,10 +517,10 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
 
 
 <template>
-  <div class="source-editor" @keydown="shortcut">
+  <div class="source-editor" @keydown="shortcut" @pointermove="trackPointer">
     <div class="modes">
       <button class="primary" :class="{ 'is-pending': saving }" type="button"
-        :disabled="saving || recovering || binding.composing || !!draft.result"
+        :disabled="saveBlocked"
         @click="saveDraft" :aria-keyshortcuts="keyShortcut('S')">Save</button>
       <button v-if="draft.result && draft.result !== 'invalidated' && draft.result !== 'comparison'" class="control"
         :class="{ 'is-pending': recovering }" type="button"
@@ -415,15 +533,20 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
         :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
         @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
+      <button ref="insertButton" class="control" type="button" aria-haspopup="dialog"
+        :disabled="editingBlocked || !binding.sketchTarget || !!sketch.edit.value"
+        :aria-expanded="!!insert" :aria-keyshortcuts="keyShortcut('Shift+L')"
+        @mousedown="keepFieldFocus" @click="beginInsert">Insert</button>
       <button ref="sketchToggle" class="control" type="button"
-        :disabled="commandsBlocked || !binding.sketchTarget" :aria-disabled="!!sketch.edit.value"
+        :disabled="editingBlocked || !binding.sketchTarget || !!insert" :aria-disabled="!!sketch.edit.value"
         :aria-expanded="!!sketch.edit.value" :aria-controls="sketch.edit.value ? id + '-sketch' : undefined"
-        @mousedown="keepFieldFocus" @click="sketch.open">Insert Sketch</button>
+        @mousedown="keepFieldFocus" @click="addInk">Add Ink</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
         :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
         :aria-keyshortcuts="keyShortcut('Shift+Z')" @click="moveHistory(true, true)">Redo</button>
     </div>
+    <p v-if="!sketch.edit.value && sketch.status.value" role="status">{{ sketch.status.value }}</p>
     <div v-if="open" :id="id + '-commands'" ref="palette" class="markdown-commands"
       :class="{ 'palette-entry': enteringPalette }"
       role="group" aria-label="Markdown commands">
@@ -433,26 +556,47 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         {{ command.label }} <kbd aria-hidden="true">{{ commandShortcut(command, false) }}</kbd>
       </button>
     </div>
-    <section v-if="sketch.edit.value" :id="id + '-sketch'" ref="sketchPanel" class="sketch-panel"
-      tabindex="-1" aria-label="Sketch editor" @focusin="activateSketchPen"
-      @focusout="sketch.leavePanel" @keydown="sketchKey" @mousedown="keepSketchFocus">
+    <FloatingPanel v-if="sketch.edit.value" :id="id + '-sketch'" :host="inkHost" :set-element="sketch.setPanel"
+      :anchor="sketch.edit.value.anchor" :title="sketch.edit.value.reference?.title ?? 'Ink editor'"
+      @focusin.stop="activateInk" @focusout="sketch.leavePanel" @keydown="sketchKey" @mousedown="keepSketchFocus"
+      @close="sketch.cancel" @geometry-start="sketchPad?.interrupt()">
+      <label v-if="sketch.strokes.value" class="ink-title">Title
+        <input :value="sketch.title.value" @input="sketch.title.value = ($event.target as HTMLInputElement).value" maxlength="120" :disabled="sketch.publishing.value || sketch.stale.value"
+          :aria-invalid="!validInkTitle(sketch.title.value)" />
+      </label>
+      <p v-if="!validInkTitle(sketch.title.value)" class="muted">Use a title without brackets or backslashes.</p>
       <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
         :panel="sketchPanel" :blocked="blocked || sketch.stale.value || sketch.publishing.value"
+        :cannot-publish="!validInkTitle(sketch.title.value)"
         @publish="sketch.publish">
         <button class="control" type="button" @click="sketch.cancel">
-          {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}
+          {{ sketch.publishing.value ? "Close ink" : "Cancel ink" }}
         </button>
       </SketchPad>
-      <button v-else class="control" type="button" @click="sketch.cancel">Cancel sketch</button>
-      <div class="sketch-status" role="status" aria-label="Sketch note status">
+      <button v-else class="control" type="button" @click="sketch.cancel">Cancel ink</button>
+      <div class="sketch-status" role="status" aria-label="Ink note status">
         <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
-        <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>
+        <p v-else-if="sketch.stale.value">The original source anchor changed or the ink window lost focus. Close the ink and open it again at the intended insertion point.</p>
+        <p v-else class="muted">Add the ink to the note or close the ink editor before saving.</p>
       </div>
-    </section>
+    </FloatingPanel>
+    <InkInsertPicker v-if="insert?.phase === 'pick'" :host="inkHost" :x="insert.x" :y="insert.y"
+      @choose="chooseInk" @cancel="closeInsert()" />
     <div class="edit-split">
       <div class="edit-source">
-        <label :for="id">Markdown source</label>
-        <textarea :id="id" ref="field" :value="binding.text"
+        <div v-if="hasInk" class="modes">
+          <button class="control" type="button" :aria-pressed="sourceIsRaw" :disabled="!!sketch.edit.value || !!insert"
+            @click="toggleRawMarkdown">Raw Markdown</button>
+          <label class="ink-toggle"><input type="checkbox" :checked="showInk" @change="showInk = ($event.target as HTMLInputElement).checked" /> Show all ink</label>
+        </div>
+        <InkPlacementSurface v-if="insert?.phase === 'place'" :source="insert.source" :caret="insert.caret"
+          @place="placeInk" @cancel="closeInsert()" />
+        <div v-if="!sourceIsRaw && insert?.phase !== 'place'" ref="inkSource" class="ink-author-source literal" aria-label="Markdown with ink" dir="auto">
+          <InkText :text="binding.text" :target="binding.sketchTarget" :local-ink="sketch.local.value"
+            :show-ink="showInk" @ink="editInk" />
+        </div>
+        <label v-show="sourceIsRaw && insert?.phase !== 'place'" :for="id">Markdown source</label>
+        <textarea v-show="sourceIsRaw && insert?.phase !== 'place'" :id="id" ref="field" :value="binding.text"
           :readonly="saving || recovering || draft.result === 'comparison'" spellcheck="false" autocapitalize="off" autocomplete="off"
           @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
           @compositionend="endComposition" @focus="focusField" @blur="blurField"
@@ -460,7 +604,8 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       </div>
       <section class="side-preview" aria-label="Live preview">
         <h3>Live preview</h3>
-        <NoteReader :content="source ?? binding.text" mode="read" />
+        <NoteReader :content="source ?? binding.text" mode="read" :ink-id="id + '-preview-ink'"
+          :ink-host="inkHost" :ink-target="binding.sketchTarget" :local-ink="sketch.local.value" :show-ink="showInk" />
       </section>
     </div>
     <div v-if="external">

@@ -80,7 +80,7 @@ fn sketch_io_requires_a_current_revision_and_an_exact_saved_link_for_readback() 
         Err("sketch_not_linked")
     );
 
-    let source = format!("original\n\n![Sketch]({asset})\n");
+    let source = format!("original\n\n![Network diagram – 上]({asset})\n");
     assert_eq!(
         browser.save(&session, path, &revision, &source),
         SaveOutcome::Committed
@@ -113,4 +113,84 @@ fn sketch_io_requires_a_current_revision_and_an_exact_saved_link_for_readback() 
         Err("source_changed")
     );
     assert!(scratch.0.join(asset).exists());
+}
+
+#[test]
+fn titled_ink_reference_is_bounded_and_only_allows_a_bare_sibling() {
+    let asset = "rkn-sketch-0123456789abcdef0123456789abcdef.svg";
+    assert!(links_ink(&format!("![Sketch]({asset})"), asset));
+    assert!(links_ink(
+        &format!("before ![Meeting notes – 午後]({asset}) after"),
+        asset
+    ));
+    for text in [
+        format!("![Title](./{asset})"),
+        format!("![Title](subdir/{asset})"),
+        format!("![Title](../{asset})"),
+        format!("[Title]({asset})"),
+        format!("\\![Title]({asset})"),
+        format!("![ ]({asset})"),
+        format!("![New\nline]({asset})"),
+        format!("![{}]({asset})", "x".repeat(121)),
+        format!("![{}]({asset})", "𐐀".repeat(61)),
+    ] {
+        assert!(!links_ink(&text, asset), "{text}");
+    }
+}
+
+#[test]
+fn anchored_ink_uses_the_original_words_and_rejects_code_and_untrusted_links() {
+    let asset = "rkn-sketch-0123456789abcdef0123456789abcdef.svg";
+    let linked = format!("echo [echo café]({asset} \"Network &amp; &quot;hosts&quot;\") done");
+    assert!(links_ink(&linked, asset));
+    assert!(!links_ink(&format!("```md\n{linked}\n```"), asset));
+    assert!(!links_ink(&format!("`{linked}`"), asset));
+    assert!(!links_ink(&format!("    {linked}"), asset));
+    assert!(!links_ink(&format!("---\n{linked}\n---"), asset));
+    for text in [
+        format!("![echo]({asset} \"Ink\")"),
+        format!("\\[echo]({asset} \"Ink\")"),
+        format!("[echo **styled**]({asset} \"Ink\")"),
+        format!("[echo](../{asset} \"Ink\")"),
+        format!("[echo]({asset} \"\")"),
+        format!("[echo]({asset} \"Bad\"title\")"),
+    ] {
+        assert!(!links_ink(&text, asset), "{text}");
+    }
+}
+
+#[test]
+fn quoted_fences_are_literal_but_real_links_after_the_fence_are_eligible() {
+    let asset = "rkn-sketch-0123456789abcdef0123456789abcdef.svg";
+    let link = format!("[visible]({asset} \"Ink\")");
+    for text in [
+        format!("> ```md\n> {link}\n> ```"),
+        format!("  > > ~~~~md\r\n >   > {link}\r\n  >> ~~~~"),
+        format!("> ```\n>> ```\n> {link}\n> ```"),
+        format!("> ```md\n> {link}\noutside"),
+        format!("before ``unmatched ` {link} inside``"),
+    ] {
+        assert!(!links_ink(&text, asset), "{text}");
+        assert!(links_ink(&format!("{text}\n> {link}"), asset), "{text}");
+    }
+}
+
+#[test]
+fn inline_code_continuations_and_quoted_list_fences_never_authorize_ink() {
+    let asset = "rkn-sketch-0123456789abcdef0123456789abcdef.svg";
+    let link = format!("[marker]({asset} \"Ink\")");
+    for source in [
+        format!("before ``one\n{link}\ntwo`` after"),
+        format!("before ``one\r\n{link}\r\ntwo`` after"),
+        format!("> - ```md\n>   {link}\n>   ```"),
+        format!(">> 12. ~~~~md\n>>     {link}\n>>     ~~~~"),
+    ] {
+        assert!(!links_ink(&source, asset), "{source}");
+        assert!(links_ink(&format!("{source}\n\n{link}"), asset), "{source}");
+    }
+    assert!(links_ink(&format!("unmatched ``\n\n{link}"), asset));
+    assert!(links_ink(
+        &format!("unmatched ``\nmismatched `\n{link}"),
+        asset
+    ));
 }

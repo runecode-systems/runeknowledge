@@ -430,11 +430,6 @@ mark {
   justify-content: end;
 }
 
-.sketch-panel {
-  min-inline-size: 0;
-  margin-block-end: 1rem;
-}
-
 .sketch-tools, .sketch-tool-group, .sketch-input, .sketch-actions {
   display: flex;
   flex-wrap: wrap;
@@ -450,8 +445,8 @@ mark {
   column-gap: .85rem;
 }
 
-.sketch-panel button { padding-inline: .65rem; }
-.sketch-panel .control[aria-pressed="true"] { border-color: var(--selection-marker); }
+.floating-panel button { padding-inline: .65rem; }
+.floating-panel .control[aria-pressed="true"] { border-color: var(--selection-marker); }
 .sketch-tools kbd { color: var(--text-muted); }
 .sketch-tools :disabled, .sketch-actions [aria-disabled="true"] { opacity: .65; }
 .sketch-input { min-inline-size: 0; }
@@ -467,7 +462,7 @@ mark {
   border-radius: .25rem;
 }
 
-:where(main):not(.keyboard-focus) :is(.sketch-panel, .sketch-input select):focus { outline: none; }
+:where(main):not(.keyboard-focus) :is(.floating-panel, .sketch-input select):focus { outline: none; }
 
 .sketch-surface {
   display: block;
@@ -495,4 +490,41 @@ mark {
 }
 .sketch-notices input {
   inline-size: min(36rem, 100%);
+}
+
+.ink-reference {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35em;
+  padding: 0 .3em;
+  border: 1px solid var(--border);
+  border-radius: .25em;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.ink-reference:hover { background: var(--surface-selected); }
+.ink-icon { inline-size: 1em; block-size: 1em; align-self: center; color: var(--selection-marker); }
+.ink-toggle { display: inline-flex; align-items: center; gap: .4rem; font-size: .9rem; }
+.ink-image {
+  display: block;
+  inline-size: min(100%, 56rem);
+  margin: .35rem 0;
+  background: var(--surface-sketch);
+  border: 1px solid var(--border);
+}
+.ink-image-status { display: block; color: var(--text-muted); }
+.ink-author-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ink-title { display: flex; align-items: center; gap: .5rem; margin-bottom: .55rem; }
+.ink-title input { flex: 1; min-inline-size: 0; }
+.ink-pad { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ink-pad > :not(.sketch-surface) { flex: none; }
+.floating-panel .sketch-surface { inline-size: 100%; block-size: 0; flex: 1; min-block-size: 5rem; }
+
+.ink-attachment {
+  color: inherit;
+  background: color-mix(in srgb, var(--selection-marker) 17%, transparent);
+  border-bottom: 1px solid var(--selection-marker);
+  margin-inline-end: .15em;
 }

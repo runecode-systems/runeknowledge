@@ -129,9 +129,21 @@ function headingText(text: string): string {
 }
 
 // Only recognize isolated, same-line pairs in otherwise plain paragraphs.
-function paragraphStrong(text: string, remaining: number): string[] | undefined {
-  if (!remaining || !text.includes("**") || /[\\`_~<>\[\]]|:\/\//.test(text)) return;
-  const parts = text.split("**", 2 * remaining + 2);
+type InlineMask = (text: string) => readonly { from: number; to: number }[];
+
+function paragraphStrong(text: string, remaining: number, opaque?: InlineMask): string[] | undefined {
+  if (!remaining || !text.includes("**")) return;
+  let start = 0;
+  let masked = "";
+  for (const { from, to } of opaque?.(text) ?? []) {
+    // Keep attachment markup opaque, but preserve its offsets and the
+    // punctuation boundary immediately outside the link.
+    masked += text.slice(start, from) + ".".repeat(to - from);
+    start = to;
+  }
+  masked += text.slice(start);
+  if (/[\\`_~<>\[\]]|:\/\//.test(masked)) return;
+  const parts = masked.split("**", 2 * remaining + 2);
   if (parts.length % 2 === 0 || parts.length > 2 * remaining + 1 || parts.length === 1) return;
   for (const [index, part] of parts.entries()) {
     if (part.includes("*")) return;
@@ -145,10 +157,15 @@ function paragraphStrong(text: string, remaining: number): string[] | undefined 
   }
   // Empty text between pairs would make a four-asterisk run.
   if (parts.slice(1, -1).some(part => !part)) return;
-  return parts;
+  start = 0;
+  return parts.map(part => {
+    const original = text.slice(start, start + part.length);
+    start += part.length + 2;
+    return original;
+  });
 }
 
-export function previewMarkdown(source: string): Preview {
+export function previewMarkdown(source: string, opaque?: InlineMask): Preview {
   // The byte limit bounds parsing and the line limit also bounds list item nodes.
   if (source.length > maxBytes || new TextEncoder().encode(source).length > maxBytes) {
     return { kind: "limit" };
@@ -227,7 +244,7 @@ export function previewMarkdown(source: string): Preview {
       } while (!blank.test(line(index)) && !fence.test(line(index)) && !heading.test(line(index))
         && !quote.test(line(index)) && !ordered.test(line(index)) && !unordered.test(line(index)));
       const paragraph = lines.slice(start, index - 1).join("");
-      const strong = paragraphStrong(paragraph, strongBudget);
+      const strong = paragraphStrong(paragraph, strongBudget, opaque);
       if (strong) strongBudget -= (strong.length - 1) / 2;
       blocks.push(strong ? { kind: "paragraph", text: paragraph, strong } : { kind: "paragraph", text: paragraph });
       continue;
