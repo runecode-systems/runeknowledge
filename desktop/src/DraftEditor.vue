@@ -23,7 +23,7 @@ const paletteToggle = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
 const enteringPalette = ref(false);
 const blocked = computed(() => props.saving || props.recovering || binding.composing);
-const commandsBlocked = computed(() => blocked.value || props.draft.result === "invalidated");
+const commandsBlocked = computed(() => blocked.value || !binding.writable() || props.draft.result === "invalidated");
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const fieldFocused = ref(false);
 const menuHistory = computed(() => {
@@ -254,7 +254,20 @@ function endComposition(event: CompositionEvent) {
   record(composition.before, after, composition);
   composition.committed = event.data;
   beforeInput = undefined;
-  binding.compose(false);
+  // Some engines deliver the final input after compositionend. Use the
+  // committed payload for a simple replacement and let input settle the
+  // editor itself. For other replacements, wait for the final input.
+  const { before } = composition;
+  const prefix = before.text.slice(0, before.selection.start);
+  const suffix = before.text.slice(before.selection.end);
+  const simple = after.text.length >= prefix.length + suffix.length
+    && after.text.startsWith(prefix) && after.text.endsWith(suffix);
+  let committed = null;
+  if (event.data === undefined) committed = after.text;
+  else if (event.data === "") committed = before.text;
+  else if (simple) committed = prefix + event.data + suffix;
+  else if (after.text.slice(0, after.selection.start).endsWith(event.data)) committed = after.text;
+  binding.compose(false, committed);
 }
 
 function keepFieldFocus(event: MouseEvent) {
@@ -356,12 +369,14 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <button class="primary" :class="{ 'is-pending': saving }" type="button"
         :disabled="saving || recovering || binding.composing || !!draft.result"
         @click="saveDraft" :aria-keyshortcuts="keyShortcut('S')">Save</button>
-      <button v-if="draft.result && draft.result !== 'invalidated'" class="control"
+      <button v-if="draft.result && draft.result !== 'invalidated' && draft.result !== 'comparison'" class="control"
         :class="{ 'is-pending': recovering }" type="button"
         :disabled="recovering || binding.composing" @click="usable() && binding.recover()">Reread original note</button>
       <button class="control" type="button" :disabled="saving || recovering || binding.composing" @click="usable() && binding.discard()">
         {{ draft.result || dirty || binding.composing ? 'Discard changes' : 'Cancel' }}
       </button>
+      <button v-if="binding.discardUnconfirmed" class="control" type="button"
+        :disabled="blocked" @click="binding.closeEditor()">Close editor without clearing recovery</button>
       <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
         :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
         @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
@@ -383,7 +398,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <div class="edit-source">
         <label :for="id">Markdown source</label>
         <textarea :id="id" ref="field" :value="binding.text"
-          :readonly="saving || recovering" spellcheck="false" autocapitalize="off" autocomplete="off"
+          :readonly="saving || recovering || draft.result === 'comparison'" spellcheck="false" autocapitalize="off" autocomplete="off"
           @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
           @compositionend="endComposition" @focus="focusField" @blur="blurField"
           @pointerdown="breakInputRun" />

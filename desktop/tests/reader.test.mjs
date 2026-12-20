@@ -5,3 +5,5 @@ import "./document-save-recovery.mjs";
 import "./markdown-authoring.mjs";
 import "./workspace-split.mjs";
 import "./backlinks.mjs";
+import "./new-note.mjs";
+import "./local-draft-recovery.mjs";

@@ -6,6 +6,12 @@ fn main() {
         "show_source",
         "save_note",
         "note_backlinks",
+        "prepare_new_note",
+        "cancel_new_note",
+        "create_new_note",
+        "update_draft",
+        "close_with_drafts",
+        "cancel_draft_close",
         "set_markdown_history_menu",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))

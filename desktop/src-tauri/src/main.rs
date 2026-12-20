@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
 
+mod draft_commands;
 mod local_fs;
 #[cfg(target_os = "macos")]
 mod macos_history_menu;
@@ -90,10 +91,11 @@ async fn read_note(
     recover: Option<String>,
 ) -> Result<NoteResponse, &'static str> {
     tauri::async_runtime::spawn_blocking(move || {
-        let note = app
+        let mut note = app
             .state::<Browser<LocalFs>>()
             .read_ordered(&session, path.clone(), order, recover.as_deref())
             .map_err(error_code)?;
+        draft_commands::inspect(&app, &session, &path, &mut note);
         Ok(NoteResponse {
             session,
             path,
@@ -129,9 +131,12 @@ async fn show_source(
     order: u64,
 ) -> Result<SourceReply, &'static str> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Browser<LocalFs>>()
+        let mut reply = app
+            .state::<Browser<LocalFs>>()
             .show_source(&session, generation, ordinal, order)
-            .map_err(error_code)
+            .map_err(error_code)?;
+        draft_commands::inspect(&app, &session, &reply.path, &mut reply.note);
+        Ok(reply)
     })
     .await
     .map_err(|_| error_code(Error::Internal))?
@@ -183,6 +188,45 @@ async fn save_note(
     .map_err(|_| error_code(Error::Internal))
 }
 
+#[tauri::command]
+async fn prepare_new_note(
+    app: AppHandle,
+    session: String,
+    folder: String,
+) -> Result<notebook::new_note::Prepared, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Browser<LocalFs>>()
+            .prepare_new_note(&session, &folder)
+    })
+    .await
+    .map_err(|_| "internal")?
+}
+
+#[tauri::command]
+fn cancel_new_note(app: AppHandle, session: String, token: String) -> Result<(), &'static str> {
+    app.state::<Browser<LocalFs>>()
+        .cancel_new_note(&session, &token)
+}
+
+#[tauri::command]
+async fn create_new_note(
+    app: AppHandle,
+    session: String,
+    token: String,
+    name: String,
+    order: u64,
+) -> Result<notebook::new_note::Created, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut reply = app
+            .state::<Browser<LocalFs>>()
+            .create_new_note(&session, &token, &name, order)?;
+        draft_commands::inspect(&app, &session, &reply.path, &mut reply.note);
+        Ok(reply)
+    })
+    .await
+    .map_err(|_| "creation_uncertain")?
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Browser::new(LocalFs))
@@ -193,9 +237,22 @@ fn main() {
             show_source,
             save_note,
             note_backlinks,
+            prepare_new_note,
+            cancel_new_note,
+            create_new_note,
+            draft_commands::update_draft,
+            draft_commands::close_with_drafts,
+            draft_commands::cancel_draft_close,
             #[cfg(target_os = "macos")]
             macos_history_menu::set_markdown_history_menu
         ])
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                draft_commands::CLOSE_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+            }
+        })
         .setup(|app| {
             #[cfg(target_os = "macos")]
             if let Err(error) = macos_history_menu::install(app.handle()) {

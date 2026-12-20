@@ -1,4 +1,6 @@
 mod backlinks;
+mod drafts;
+pub(crate) mod new_note;
 mod search;
 
 pub(crate) use backlinks::BacklinkReply;
@@ -51,6 +53,10 @@ pub(crate) struct NoteRead {
     pub content: String,
     pub revision: Option<String>,
     pub same_base: bool,
+    #[serde(skip)]
+    pub(crate) draft_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<crate::draft_commands::Recovery>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -69,7 +75,7 @@ pub(crate) enum SaveOutcome {
 struct Snapshot {
     ticket: u64,
     revision: String,
-    source: EditableSource,
+    source: Arc<EditableSource>,
     consumed: bool,
 }
 
@@ -114,6 +120,7 @@ struct State<I> {
     snapshots: HashMap<String, Snapshot>,
     saving: Option<String>,
     active: Option<Arc<Notebook<I>>>,
+    create: new_note::CreateState,
 }
 
 pub(crate) struct Browser<F: NotebookFs> {
@@ -137,6 +144,7 @@ impl<F: NotebookFs> Browser<F> {
                 snapshots: HashMap::new(),
                 saving: None,
                 active: None,
+                create: new_note::CreateState::default(),
             }),
         }
     }
@@ -151,6 +159,7 @@ impl<F: NotebookFs> Browser<F> {
         let session = {
             let mut state = self.state()?;
             state.active = None;
+            state.create = new_note::CreateState::default();
             state.snapshots.clear();
             state.search = search::SearchState::default();
             state.revision = 0;
@@ -330,13 +339,30 @@ impl<F: NotebookFs> Browser<F> {
             return Err(Error::SearchExpired);
         }
         let (content, editable) = capture?;
+        Ok(Self::publish_note(
+            &mut state, path, ticket, recover, content, editable,
+        ))
+    }
+
+    fn publish_note(
+        state: &mut State<F::Identity>,
+        path: &str,
+        ticket: u64,
+        recover: Option<&str>,
+        content: String,
+        editable: Option<EditableSource>,
+    ) -> NoteRead {
         let mut same_base = false;
-        let revision = editable.map(|source| {
+        let mut revision = None;
+        let draft_revision = editable.map(|source| {
             let previous = state.snapshots.remove(path);
             same_base = previous.is_some_and(|previous| {
                 recover == Some(previous.revision.as_str()) && previous.source.same_base(&source)
             });
-            let revision = ticket.to_string();
+            let ticket_revision = ticket.to_string();
+            if source.is_editable() {
+                revision = Some(ticket_revision.clone());
+            }
             if state.snapshots.len() + usize::from(state.saving.is_some()) >= MAX_EDIT_SNAPSHOTS
                 && let Some(oldest) = state
                     .snapshots
@@ -350,21 +376,23 @@ impl<F: NotebookFs> Browser<F> {
                 path.to_owned(),
                 Snapshot {
                     ticket,
-                    revision: revision.clone(),
-                    source,
+                    revision: ticket_revision.clone(),
+                    source: Arc::new(source),
                     consumed: false,
                 },
             );
-            revision
+            ticket_revision
         });
-        if revision.is_none() {
+        if draft_revision.is_none() {
             state.snapshots.remove(path);
         }
-        Ok(NoteRead {
+        NoteRead {
             content,
             revision,
             same_base,
-        })
+            draft_revision,
+            recovery: None,
+        }
     }
 
     pub(crate) fn save(
@@ -410,11 +438,9 @@ impl<F: NotebookFs> Browser<F> {
         if !Self::is_active(&state, session) {
             return Ok(SaveOutcome::Invalidated);
         }
-        if !state
-            .snapshots
-            .get(path)
-            .is_some_and(|snapshot| !snapshot.consumed && snapshot.revision == revision)
-        {
+        if !state.snapshots.get(path).is_some_and(|snapshot| {
+            !snapshot.consumed && snapshot.revision == revision && snapshot.source.is_editable()
+        }) {
             return Ok(SaveOutcome::Stale);
         }
         state.revision = state.revision.checked_add(1).ok_or(Error::Internal)?;
@@ -447,6 +473,7 @@ impl<F: NotebookFs> Browser<F> {
         }
         if outcome == SaveOutcome::Stale && !self.fs.matches(&active.root, &active.identity) {
             state.active = None;
+            state.create = new_note::CreateState::default();
             state.snapshots.clear();
             state.search = search::SearchState::default();
             return Ok(SaveOutcome::Invalidated);
@@ -482,6 +509,7 @@ impl<F: NotebookFs> Browser<F> {
         let mut state = self.state()?;
         if Self::is_active(&state, &notebook.session) {
             state.active = None;
+            state.create = new_note::CreateState::default();
             state.snapshots.clear();
             state.search = search::SearchState::default();
             state.revision = 0;

@@ -1,0 +1,515 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { nextTick } from "vue";
+import { mount, selection, editInput, macKeys, linuxKeys } from "./renderer-harness.mjs";
+
+const original = "\uFEFFfirst\r\noriginal  ";
+const source = "\uFEFFfirst\r\nrecovered 🧭  ";
+const version = (revision, token, draft = null) => ({ status: "ready", revision, token, draft });
+const offered = (matchesBase = true) => ({ original, source, matchesBase });
+const turn = () => new Promise(setImmediate);
+const field = ui => ui.nodes().find(node => node.tag === "textarea");
+
+function command(ui, name) {
+  const call = ui.calls.shift();
+  assert.equal(call?.command, name);
+  return call;
+}
+
+async function reopen(ui, recovery, content = original, revision = "fresh", paths = ["A.md"]) {
+  const picking = ui.button("Open Notebook").props.onClick();
+  command(ui, "choose_notebook").resolve(selection("2", paths));
+  await picking;
+  const reading = ui.button("A.md").props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "A.md", revision, content, recovery });
+  await reading;
+  await nextTick();
+}
+
+async function recover(ui, recovery, content = original, revision = "verified") {
+  const opening = ui.button("Recover draft").props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "A.md", revision, content, recovery });
+  await opening;
+  await turn();
+}
+
+test("restart offers explicit recovery and guarded Save clears only after exact reread", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()));
+  assert.equal(field(ui), undefined);
+  assert.equal(ui.calls.length, 0);
+  await recover(ui, version("verified", "d4", offered()));
+  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+  assert.equal(ui.protectClose(), false);
+  assert.equal(ui.calls.length, 0);
+
+  const saving = ui.button("Save").props.onClick();
+  const save = command(ui, "save_note");
+  assert.deepEqual(save.args, { session: "2", path: "A.md", revision: "verified", source });
+  save.resolve({ ...save.args, outcome: "committed" });
+  await turn();
+  const read = command(ui, "read_note");
+  assert.equal(ui.calls.length, 0);
+  read.resolve({ session: "2", path: "A.md", revision: "after", content: source,
+    recovery: version("after", "d4", offered(false)) });
+  await turn();
+  const cleanup = command(ui, "update_draft");
+  assert.deepEqual(cleanup.args, { session: "2", path: "A.md", revision: "after", token: "d4", source: null });
+  cleanup.resolve("a5");
+  await saving;
+  assert.equal(field(ui), undefined);
+  assert.ok(ui.button("Edit Source"));
+});
+
+test("changed original opens a copyable comparison and discard waits for acknowledgement", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("comparison", "d4", offered(false)), "External\r\nchange\n", null);
+  assert.equal(field(ui), undefined);
+  await recover(ui, version("verified", "d4", offered(false)), "External\r\nchange\n", null);
+  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+  assert.equal(field(ui).props.readonly, true);
+  assert.equal(ui.button("Save").props.disabled, true);
+  assert.ok(ui.nodes().some(node => node.text === "Current on-disk source"));
+  ui.button("Discard changes").props.onClick();
+  await turn();
+  const lost = command(ui, "update_draft");
+  lost.reject("draft_conflict");
+  await turn();
+  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+  assert.ok(ui.nodes().some(node => node.text.includes("Could not confirm discard")));
+  ui.button("Discard changes").props.onClick();
+  await turn();
+  command(ui, "read_note").resolve({ session: "2", path: "A.md", revision: null,
+    content: "External\r\nchange\n", recovery: version("reread", "d4", offered(false)) });
+  await turn();
+  const discard = command(ui, "update_draft");
+  assert.equal(discard.args.token, "d4");
+  assert.equal(discard.args.revision, "reread");
+  assert.equal(discard.args.source, null);
+  discard.resolve("a5");
+  await turn();
+  assert.equal(field(ui), undefined);
+});
+
+test("close validates the exact acknowledged copy and preserves the editor if disk recovery changed", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()));
+  await recover(ui, version("verified", "d4", offered()));
+  const closing = ui.requestClose();
+  const validation = command(ui, "close_with_drafts");
+  assert.deepEqual(validation.args.checkpoints, [
+    { session: "2", path: "A.md", revision: "verified", token: "d4", source },
+  ]);
+  await ui.requestClose();
+  assert.equal(ui.calls.length, 0);
+  validation.reject("draft_conflict");
+  await turn();
+  const cancel = command(ui, "cancel_draft_close");
+  assert.deepEqual(cancel.args, { attempt: validation.args.attempt });
+  cancel.resolve(true);
+  await closing;
+  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+  assert.ok(ui.nodes().some(node => node.text === "Finish saving or discard your draft before closing."));
+});
+
+for (const outcome of ["stale", "unknown"]) {
+  test(`${outcome} save discard refreshes read authorization while fencing newer draft tokens`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    await reopen(ui, version("fresh", "d4", offered()));
+    await recover(ui, version("verified", "d4", offered()));
+    const saving = ui.button("Save").props.onClick();
+    const save = command(ui, "save_note");
+    if (outcome === "unknown") save.reject(new Error("IPC disconnected"));
+    else save.resolve({ ...save.args, outcome });
+    await saving;
+    const newer = { original: "on disk", source: "newer recovery", matchesBase: true };
+    const note = { session: "2", path: "A.md", revision: "new", content: "on disk",
+      recovery: version("new", "d9", newer) };
+    ui.button("Discard changes").props.onClick();
+    command(ui, "read_note").resolve(note);
+    await turn();
+    const discard = command(ui, "update_draft");
+    assert.deepEqual(discard.args, { session: "2", path: "A.md", revision: "new", token: "d4", source: null });
+    discard.reject("draft_conflict");
+    await turn();
+    assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+    ui.button("Close editor without clearing recovery").props.onClick();
+    const latest = { ...note, revision: "latest", content: "latest on disk",
+      recovery: version("latest", "d10", { ...newer, source: "latest recovery" }) };
+    command(ui, "read_note").resolve(latest);
+    await turn();
+    assert.equal(field(ui), undefined);
+    assert.ok(ui.button("Recover draft"));
+    assert.equal(ui.calls.length, 0);
+    await recover(ui, latest.recovery, latest.content, latest.revision);
+    assert.equal(field(ui).value, "latest recovery");
+  });
+}
+
+test("IME, undo and redo coalesce behind a checkpoint and Save fences the latest edit", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base");
+  await ui.button("Edit Source").props.onClick();
+  const editor = field(ui);
+  editor.setSelectionRange(4, 4, "none");
+  editor.props.onCompositionstart();
+  editInput(editor, "insertCompositionText", "baseと", 5, { isComposing: true });
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  editor.props.onCompositionend({ target: editor, data: "東京" });
+  await turn();
+  const first = command(ui, "update_draft");
+  assert.equal(first.args.source, "base東京");
+  editInput(editor, "insertFromComposition", "base東京", 6, { data: "東京" });
+  assert.equal(ui.protectClose(), true);
+  await nextTick();
+  ui.button("Undo").props.onClick();
+  await nextTick();
+  ui.button("Redo").props.onClick();
+  editInput(editor, "insertText", "base東京!", 7);
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  const saving = ui.button("Save").props.onClick();
+  assert.equal(ui.calls.length, 0);
+  first.resolve("d1");
+  await turn();
+  const second = command(ui, "update_draft");
+  assert.equal(second.args.token, "d1");
+  assert.equal(second.args.source, "base東京!");
+  assert.ok(ui.nodes().some(node => node.text.includes("Keeping a local recovery copy")));
+  second.resolve("d2");
+  await turn();
+  const save = command(ui, "save_note");
+  save.resolve({ ...save.args, outcome: "precommit_failure" });
+  await saving;
+  assert.equal(ui.protectClose(), false);
+  assert.ok(ui.nodes().some(node => node.text === "Local recovery copy is up to date."));
+});
+
+test("an unacknowledged checkpoint does not block Save and stale cleanup leaves the newer draft", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base");
+  await ui.button("Edit Source").props.onClick();
+  editInput(field(ui), "insertText", "final", 5);
+  await turn();
+  const delayed = command(ui, "update_draft");
+  const saving = ui.button("Save").props.onClick();
+  t.mock.timers.tick(2_000);
+  await turn();
+  const save = command(ui, "save_note");
+  save.resolve({ ...save.args, outcome: "committed" });
+  await turn();
+  const newer = { original: "base", source: "a newer draft", matchesBase: false };
+  command(ui, "read_note").resolve({ session: "2", path: "A.md", revision: "after", content: "final",
+    recovery: version("after", "d9", newer) });
+  await turn();
+  const cleanup = command(ui, "update_draft");
+  assert.equal(cleanup.args.token, "a0");
+  delayed.resolve("d1");
+  cleanup.reject("draft_conflict");
+  await saving;
+  assert.ok(ui.nodes().some(node => node.text.includes("cleanup could not be confirmed")));
+  await recover(ui, version("verified", "d9", newer), "final");
+  assert.equal(field(ui).value, newer.source);
+});
+
+test("explicit discard on reopen never submits canonical Markdown", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()));
+  ui.button("Discard saved draft").props.onClick();
+  const discard = command(ui, "update_draft");
+  assert.equal(discard.args.source, null);
+  assert.equal(field(ui), undefined);
+  discard.resolve("a5");
+  await turn();
+  assert.ok(ui.button("Edit Source"));
+  assert.equal(ui.calls.length, 0);
+});
+
+test("recovery revalidates a cached offer before exposing it", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()));
+  const opening = ui.button("Recover draft").props.onClick();
+  command(ui, "read_note").reject("notebook_changed");
+  await opening;
+  await turn();
+  assert.equal(field(ui), undefined);
+  assert.ok(!ui.nodes().some(node => node.text.includes("recovered 🧭")));
+  assert.equal(ui.calls.length, 0);
+});
+
+test("Discard waits for an in-flight checkpoint and uses its acknowledged token", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base");
+  await ui.button("Edit Source").props.onClick();
+  editInput(field(ui), "insertText", "draft", 5);
+  await turn();
+  const checkpoint = command(ui, "update_draft");
+  ui.button("Discard changes").props.onClick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(field(ui).value, "draft");
+  checkpoint.resolve("d1");
+  await turn();
+  const discard = command(ui, "update_draft");
+  assert.equal(discard.args.token, "d1");
+  assert.equal(discard.args.source, null);
+  discard.resolve("a2");
+  await turn();
+  assert.equal(field(ui), undefined);
+  assert.equal(ui.calls.length, 0);
+});
+
+for (const matching of [true, false]) {
+  test(`stale-save reread can close only with the ${matching ? "owned" : "unchanged but replaced"} checkpoint identity`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    await reopen(ui, version("fresh", "d4", offered()));
+    await recover(ui, version("verified", "d4", offered()));
+    const saving = ui.button("Save").props.onClick();
+    const save = command(ui, "save_note");
+    save.resolve({ ...save.args, outcome: "stale" });
+    await saving;
+
+    const reread = ui.button("Reread original note").props.onClick();
+    command(ui, "read_note").resolve({ session: "2", path: "A.md", revision: "fresh-disk", content: "changed",
+      recovery: version("fresh-disk", matching ? "d4" : "d9", offered(false)) });
+    await reread;
+    assert.equal(ui.protectClose(), !matching);
+    if (!matching) {
+      await ui.requestClose();
+      assert.equal(ui.calls.length, 0);
+      return;
+    }
+    const closing = ui.requestClose();
+    const validation = command(ui, "close_with_drafts");
+    assert.deepEqual(validation.args.checkpoints, [
+      { session: "2", path: "A.md", revision: "fresh-disk", token: "d4", source },
+    ]);
+    validation.reject("draft_busy");
+    await turn();
+    command(ui, "cancel_draft_close").resolve(true);
+    await closing;
+    editInput(field(ui), "insertText", "a later edit", 12);
+    await turn();
+    assert.equal(ui.calls.length, 0);
+    assert.equal(field(ui).value, "a later edit");
+    assert.equal(ui.protectClose(), true);
+  });
+}
+
+test("a stale unchanged save cannot checkpoint an edit against the reread base", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base");
+  await ui.button("Edit Source").props.onClick();
+  const saving = ui.button("Save").props.onClick();
+  const save = command(ui, "save_note");
+  save.resolve({ ...save.args, outcome: "stale" });
+  await saving;
+  const reread = ui.button("Reread original note").props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "A.md", revision: "changed",
+    content: "external change", sameBase: false, recovery: version("changed", "a0") });
+  await reread;
+  editInput(field(ui), "insertText", "my edit", 7);
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(field(ui).value, "my edit");
+  assert.equal(ui.protectClose(), true);
+});
+
+for (const failure of ["unavailable inspection", "unknown write"]) {
+  test(`an exact reread restores close eligibility after ${failure} only if the write was acknowledged`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ui = mount();
+    t.after(() => ui.unmount());
+    await reopen(ui, version("fresh", "d4", offered()));
+    await recover(ui, version("verified", "d4", offered()));
+    if (failure === "unknown write") {
+      editInput(field(ui), "insertText", "another edit", 12);
+      await turn();
+      command(ui, "update_draft");
+      t.mock.timers.tick(2_000);
+      await turn();
+      editInput(field(ui), "insertText", "first\nrecovered 🧭  ", 19);
+      await turn();
+    }
+    const saving = ui.button("Save").props.onClick();
+    const save = command(ui, "save_note");
+    save.resolve({ ...save.args, outcome: "stale" });
+    await saving;
+    for (const recovery of [{ status: "unavailable" }, version("exact", "d4", offered(false))]) {
+      const reread = ui.button("Reread original note").props.onClick();
+      command(ui, "read_note").resolve({ session: "2", path: "A.md", revision: "exact",
+        content: "external change", sameBase: false, recovery });
+      await reread;
+      assert.equal(ui.protectClose(), recovery.status === "unavailable" || failure === "unknown write");
+    }
+  });
+}
+
+test("an exact stale-save reread allows close after checkpoint Busy and an unreadable reread", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()));
+  await recover(ui, version("verified", "d4", offered()));
+  editInput(field(ui), "insertText", "another edit", 12);
+  await turn();
+  for (const delay of [25, 75, 150]) {
+    command(ui, "update_draft").reject("draft_busy");
+    await turn();
+    t.mock.timers.tick(delay);
+    await turn();
+  }
+  command(ui, "update_draft").reject("draft_busy");
+  await turn();
+  assert.equal(ui.protectClose(), true);
+
+  const saving = ui.button("Save").props.onClick();
+  const save = command(ui, "save_note");
+  save.resolve({ ...save.args, outcome: "stale" });
+  await saving;
+
+  const unreadable = ui.button("Reread original note").props.onClick();
+  command(ui, "read_note").reject("read_failed");
+  await unreadable;
+  editInput(field(ui), "insertText", "first\nrecovered 🧭  ", 19);
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(ui.protectClose(), true);
+
+  const reread = ui.button("Reread original note").props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "A.md", revision: "exact",
+    content: "external change", sameBase: false, recovery: version("exact", "d4", offered(false)) });
+  await reread;
+  assert.equal(ui.protectClose(), false);
+  const closing = ui.requestClose();
+  const validation = command(ui, "close_with_drafts");
+  assert.deepEqual(validation.args.checkpoints, [
+    { session: "2", path: "A.md", revision: "exact", token: "d4", source },
+  ]);
+  validation.resolve();
+  await closing;
+  assert.equal(ui.calls.length, 0);
+});
+
+test("explicit Busy retries the same checkpoint with the original token", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base");
+  await ui.button("Edit Source").props.onClick();
+  editInput(field(ui), "insertText", "draft", 5);
+  await turn();
+  const first = command(ui, "update_draft");
+  first.reject("draft_busy");
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  t.mock.timers.tick(25);
+  await turn();
+  const retry = command(ui, "update_draft");
+  assert.deepEqual(retry.args, first.args);
+  retry.resolve("d1");
+  await turn();
+  assert.equal(ui.protectClose(), false);
+});
+
+test("a background editor's failed discard reread leaves the selected note open", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()), original, "fresh", ["A.md", "B.md"]);
+  await recover(ui, version("verified", "d4", offered()));
+  ui.button("Discard changes").props.onClick();
+  await turn();
+  command(ui, "update_draft").reject("draft_conflict");
+  await turn();
+  ui.button("Close editor without clearing recovery").props.onClick();
+  const reread = command(ui, "read_note");
+  const opening = ui.button("B.md").props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "b", content: "Selected note body" });
+  await opening;
+  reread.reject("draft_unavailable");
+  await turn();
+  assert.ok(ui.nodes().some(node => node.text.includes("Selected note body")));
+  assert.ok(ui.button("Edit Source"));
+  assert.equal(ui.calls.length, 0);
+});
+
+test("a lost close reply keeps editing paused until native cancellation is confirmed", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "d4", offered()));
+  await recover(ui, version("verified", "d4", offered()));
+  const closing = ui.requestClose();
+  const validation = command(ui, "close_with_drafts");
+  const pending = () => ui.nodes().find(node => node.tag === "main").props.inert;
+  async function shortcut() {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key: "s", ...(/Mac/.test(navigator.platform) ? macKeys : linuxKeys) });
+    await ui.dispatch("keydown", event);
+    assert.equal(event.defaultPrevented, true);
+  }
+  await nextTick();
+  assert.equal(pending(), true);
+  t.mock.timers.tick(10_000);
+  await turn();
+  const first = command(ui, "cancel_draft_close");
+  assert.equal(first.args.attempt, validation.args.attempt);
+  t.mock.timers.tick(10_000);
+  await closing;
+  assert.equal(pending(), true);
+  await shortcut();
+  assert.equal(ui.calls.length, 0);
+  const retry = ui.button("Retry close cancellation").props.onClick();
+  const cancel = command(ui, "cancel_draft_close");
+  assert.deepEqual(cancel.args, first.args);
+  cancel.resolve(true);
+  await retry;
+  validation.reject("close_expired");
+  await turn();
+  assert.equal(pending(), false);
+  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+  await shortcut();
+  const save = command(ui, "save_note");
+  save.resolve({ ...save.args, outcome: "busy" });
+  await turn();
+});
+
+test("after bounded Busy retries a new edit can checkpoint with the same token", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base");
+  await ui.button("Edit Source").props.onClick();
+  editInput(field(ui), "insertText", "draft", 5);
+  await turn();
+  for (const delay of [25, 75, 150]) {
+    command(ui, "update_draft").reject("draft_busy");
+    await turn();
+    t.mock.timers.tick(delay);
+    await turn();
+  }
+  command(ui, "update_draft").reject("draft_busy");
+  await turn();
+  assert.equal(ui.protectClose(), true);
+  assert.equal(ui.calls.length, 0);
+  editInput(field(ui), "insertText", "draft!", 6);
+  await turn();
+  const next = command(ui, "update_draft");
+  assert.equal(next.args.token, "a0");
+  assert.equal(next.args.source, "draft!");
+  next.resolve("d1");
+  await turn();
+  assert.equal(ui.protectClose(), false);
+});
