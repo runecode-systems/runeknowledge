@@ -17,9 +17,10 @@ const paths = computed(() => committed.value.map(strokePath));
 const draftPath = computed(() => strokePath(sketch.value.active?.points ?? []));
 
 function pointFor(clientX: number, clientY: number, inverse: DOMMatrix,
-  pressure: number | null, previousWidth?: number) {
+  pressure: number | null, previousWidth?: number, requireInside = false) {
   const { x, y } = new DOMPoint(clientX, clientY).matrixTransform(inverse);
-  if (Number.isFinite(x) && Number.isFinite(y)) {
+  if (Number.isFinite(x) && Number.isFinite(y)
+      && (!requireInside || (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT))) {
     return sample(x, y, pressure, previousWidth);
   }
 }
@@ -54,7 +55,7 @@ function down(event: PointerEvent) {
     return;
   }
   const inverse = svg.getScreenCTM()?.inverse();
-  const point = inverse && pointFor(event.clientX, event.clientY, inverse, domPressure(event));
+  const point = inverse && pointFor(event.clientX, event.clientY, inverse, domPressure(event), undefined, true);
   if (!point) return;
   try {
     svg.setPointerCapture(event.pointerId);
@@ -203,7 +204,8 @@ function publish(event: MouseEvent) {
     @pointerup="move($event, false); finish($event.pointerId); release($event.pointerId)"
     @pointercancel="finish($event.pointerId, 'Input canceled. Visible edits kept.')"
     @lostpointercapture="finish($event.pointerId, 'Pointer capture lost. Visible edits kept.')"
-    @contextmenu.prevent>
+    @dragstart.prevent @contextmenu.prevent>
+    <rect class="sketch-paper" :width="WIDTH" :height="HEIGHT" />
     <path v-for="(path, index) in paths" :key="index" :d="path" />
     <path :d="draftPath" />
   </svg>
@@ -213,6 +215,6 @@ function publish(event: MouseEvent) {
   </div>
   <p class="sketch-help">Adding ink places an SVG reference in the note draft. The draft has not been
     written to the note on disk yet.</p>
-  <div class="sketch-status" role="status"><p v-if="status">{{ status }}</p></div>
+  <div class="sketch-status sketch-input-status" role="status"><p v-if="status">{{ status }}</p></div>
   </div>
 </template>

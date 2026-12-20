@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { decode, encode, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, sample, Sketch, toolFor } from "../src/sketch-ink.ts";
+import { decode, encode, HEIGHT, WIDTH, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, sample, Sketch, toolFor } from "../src/sketch-ink.ts";
 import { inkReferences, isSketchAsset, sketchAt, sketchReference, validInkTitle } from "../src/sketch-reference.ts";
 import { editInput, editableNote, editorKey, mount, splitChoice } from "./renderer-harness.mjs";
 
@@ -787,6 +787,39 @@ test("reader expands Ink inline in a single serial read queue and retains byte-e
   await switchMode.props.onClick({ currentTarget: switchMode });
   assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === source));
   assert.equal(ui.nodes().filter(node => node.props.class === "ink-image").length, 0);
+});
+
+test("ink paper and pointer starts use the same viewBox edges", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await editableNote(ui, "Original");
+  await ui.button("Add Ink").props.onClick();
+  const svg = drawingSurface(ui, t);
+  const paper = svg.children.find(node => node.tag === "rect");
+  assert.equal(svg.props.viewBox, `0 0 ${WIDTH} ${HEIGHT}`);
+  assert.equal(paper.props.width, WIDTH);
+  assert.equal(paper.props.height, HEIGHT);
+
+  const pen = { pointerType: "pen", button: 0, buttons: 1, pointerId: 1,
+    pressure: .4, preventDefault() {} };
+  for (const [clientX, clientY] of [[-1, 1], [1, -1], [WIDTH, 1], [1, HEIGHT]]) {
+    svg.props.onPointerdown({ ...pen, clientX, clientY });
+    assert.equal(svg.hasPointerCapture(1), false);
+  }
+  for (const [clientX, clientY] of [[1, 1], [WIDTH - 1, 1], [1, HEIGHT - 1], [WIDTH - 1, HEIGHT - 1]]) {
+    const event = { ...pen, clientX, clientY };
+    svg.props.onPointerdown(event);
+    assert.equal(svg.hasPointerCapture(1), true);
+    svg.props.onPointerup(event);
+    assert.equal(svg.hasPointerCapture(1), false);
+  }
+  let stoppedDrag = false;
+  svg.props.onDragstart({ preventDefault() { stoppedDrag = true; } });
+  assert.equal(stoppedDrag, true);
+
+  ui.button("Add to note").props.onClick();
+  assert.deepEqual(decode(takeCall(ui, "publish_sketch").args.svg).map(stroke => stroke[0]),
+    [[1, 1], [WIDTH - 1, 1], [1, HEIGHT - 1], [WIDTH - 1, HEIGHT - 1]].map(([x, y]) => sample(x, y, .4)));
 });
 
 test("floating Ink moves, resizes and restores the same drawing surface and stroke history", async t => {

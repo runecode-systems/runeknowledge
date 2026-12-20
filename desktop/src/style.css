@@ -466,12 +466,16 @@ mark {
 
 .sketch-surface {
   display: block;
-  /* Limit display width so the viewBox scales uniformly on short screens. */
-  inline-size: min(100%, 104vh);
-  background: var(--surface-sketch);
-  border: 1px solid var(--border);
+  /* Hit-test only the paper, not the space around the fitted viewBox. */
+  pointer-events: none;
   touch-action: none;
   user-select: none;
+}
+.sketch-paper {
+  pointer-events: all;
+  fill: var(--surface-sketch);
+  stroke: var(--border);
+  vector-effect: non-scaling-stroke;
 }
 
 .sketch-actions { margin-block-start: .55rem; }
@@ -481,6 +485,9 @@ mark {
   margin: .45rem 0 0;
 }
 .sketch-help { color: var(--text-muted); }
+/* Pen status can change during a stroke; its text must not move the paper. */
+.sketch-input-status { block-size: 2.65rem; overflow: auto; overscroll-behavior: contain; }
+.sketch-input-status p { margin-block-start: 0; }
 
 .sketch-notices {
   max-block-size: 25vh;
