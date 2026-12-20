@@ -272,10 +272,14 @@ export function useNotebookDocuments(
     const key = Symbol();
     const current = () => doc.history === history
       && (beside ? besideDocument.value : activeDocument.value) === doc;
+    const sourceWritable = () => current() && !doc.saving && !doc.recovering && doc.draft?.result !== "comparison";
     return {
       key,
       current,
-      writable: () => !closePending.value && current() && !doc.saving && !doc.recovering && doc.draft?.result !== "comparison",
+      writable: () => !closePending.value && sourceWritable(),
+      get sketchTarget() {
+        return sourceWritable() && !doc.composing && !doc.draft?.result ? doc.draft ?? undefined : undefined;
+      },
       get text() { return doc.text; },
       get composing() { return doc.composing; },
       get discardUnconfirmed() { return !!doc.discardUnconfirmed; },

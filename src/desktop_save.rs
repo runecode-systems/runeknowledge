@@ -1,7 +1,9 @@
 //! A whole-source edit bound to the selected directory and original note.
 
 mod new_note;
+mod sketch;
 pub use new_note::NewNote;
+pub use sketch::is_sketch_asset_name;
 
 use super::*;
 
@@ -255,18 +257,26 @@ fn snapshot_at(
     name: &CStr,
     budget: Option<(&mut usize, usize, &'static str)>,
 ) -> Result<(File, Metadata, Vec<u8>), Error> {
-    let mut file =
-        open_child(directory, name, Access::Read).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => Error::Stale,
-            _ if error
-                .raw_os_error()
-                .zip(FLAGS)
-                .is_some_and(|(code, flags)| code == flags.symlink_loop) =>
-            {
-                Error::Stale
-            }
-            _ => Error::Io(error),
-        })?;
+    let file = open_child(directory, name, Access::Read).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Error::Stale,
+        _ if error
+            .raw_os_error()
+            .zip(FLAGS)
+            .is_some_and(|(code, flags)| code == flags.symlink_loop) =>
+        {
+            Error::Stale
+        }
+        _ => Error::Io(error),
+    })?;
+    snapshot_opened(directory, name, file, budget)
+}
+
+fn snapshot_opened(
+    directory: &File,
+    name: &CStr,
+    mut file: File,
+    budget: Option<(&mut usize, usize, &'static str)>,
+) -> Result<(File, Metadata, Vec<u8>), Error> {
     let before = file.metadata()?;
     check_target(&before).map_err(|_| Error::Stale)?;
     let mut bytes = Vec::new();

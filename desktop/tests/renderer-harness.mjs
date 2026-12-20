@@ -32,14 +32,22 @@ const renderedText = node => node.text + node.children.map(renderedText).join(""
 const macKeys = { metaKey: true, ctrlKey: false };
 const linuxKeys = { metaKey: false, ctrlKey: true };
 
-function mount(platform = "MacIntel", nativeHistoryMenu = false) {
+function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry) {
+  const nativePen = !!sketchGeometry;
   Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: platform });
   const root = { children: [] };
   const calls = [];
   const menuStates = [];
   let deliverMenu;
   const listeners = new Map();
-  const document = { documentElement: {}, get activeElement() { return focused; } };
+  const frames = new Map();
+  let nextFrame = 0;
+  const document = {
+    documentElement: {}, hasFocus: () => true, get activeElement() { return focused; },
+    addEventListener(type, callback) { window.addEventListener(type, callback); },
+    removeEventListener(type, callback) { window.removeEventListener(type, callback); },
+    elementFromPoint() { return nodes().find(node => node.tag === "svg" && node.isConnected); },
+  };
   let viewport = 1040;
   let focused;
   function* descendants(node) {
@@ -50,10 +58,14 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
   }
   function node(tag, text = "") {
     let captured;
-    return markRaw({
+    const element = markRaw({
       tag, text, children: [], props: {},
       ownerDocument: document,
       get clientWidth() { return viewport; },
+      get isConnected() {
+        for (let target = this; target; target = target.parent) if (target === root) return true;
+        return false;
+      },
       showModal() { this.open = true; },
       close() { this.open = false; },
       setPointerCapture(id) { captured = id; },
@@ -61,7 +73,13 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
       releasePointerCapture() { captured = undefined; },
       focus() {
         const previous = focused;
-        if (previous !== this) previous?.props.onBlur?.();
+        if (previous !== this) {
+          previous?.props.onBlur?.();
+          for (let target = previous; target; target = target.parent) {
+            target.props?.onFocusout?.({ target: previous, currentTarget: target, relatedTarget: this });
+          }
+          if (previous && nativePen) dispatch("focusout", { type: "focusout", relatedTarget: this });
+        }
         focused = this;
         if (previous !== this) this.props.onFocus?.();
         let stopped = false;
@@ -69,6 +87,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
         for (let target = this; target && !stopped; target = target.parent) {
           if (typeof target.props?.onFocusin === "function") target.props.onFocusin(event);
         }
+        if (previous !== this && nativePen && !stopped) dispatch("focusin", { type: "focusin", target: this });
       },
       setSelectionRange(start, end, direction) {
         this.selectionStart = start;
@@ -90,6 +109,8 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
         });
       },
     });
+    if (tag === "svg") sketchGeometry?.(element);
+    return element;
   }
   function remove(child) {
     if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
@@ -116,25 +137,38 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
     remove,
   });
   function dispatch(type, event = {}) {
-    listeners.get(type)?.callback(event);
+    for (const { callback } of listeners.get(type) ?? []) callback(event);
     return nextTick();
   }
   globalThis.window = {
-    addEventListener(type, callback, capture) { listeners.set(type, { callback, capture }); },
+    document, innerWidth: 1040, innerHeight: 680, devicePixelRatio: 2,
+    requestAnimationFrame(callback) { frames.set(++nextFrame, callback); return nextFrame; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    addEventListener(type, callback, capture) {
+      const entries = listeners.get(type) ?? [];
+      entries.push({ callback, capture });
+      listeners.set(type, entries);
+    },
     removeEventListener(type, callback, capture) {
-      assert.deepEqual(listeners.get(type), { callback, capture });
-      listeners.delete(type);
+      const entries = listeners.get(type);
+      const index = entries?.findIndex(entry => entry.callback === callback && entry.capture === capture);
+      assert.ok(index >= 0);
+      entries.splice(index, 1);
+      if (!entries.length) listeners.delete(type);
     },
     matchMedia(query) {
       assert.equal(query, "(max-width: 36rem)");
       return { matches: viewport <= 576 };
     },
     getComputedStyle(element) {
+      if (nativePen && element !== document.documentElement) {
+        return { visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible" };
+      }
       assert.equal(element, document.documentElement);
       return { fontSize: "16px" };
     },
     __TAURI_INTERNALS__: {
-      transformCallback: nativeHistoryMenu ? callback => {
+      transformCallback: nativePen ? () => 1 : nativeHistoryMenu ? callback => {
         deliverMenu = callback;
         return 1;
       } : undefined,
@@ -154,11 +188,19 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
     },
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
   };
+  if (nativePen) globalThis.isTauri = true;
   const app = createApp(App);
   app.mount(root);
   const nodes = () => [...descendants(root)];
   return {
-    calls, nodes, dispatch, listeners,
+    calls, nodes, dispatch,
+    get listeners() { return new Map([...listeners].map(([type, entries]) => [type, entries[0]])); },
+    frame() {
+      const pending = [...frames.values()];
+      frames.clear();
+      for (const callback of pending) callback();
+      return nextTick();
+    },
     menuStates,
     menuAction(generation, redo = false) { deliverMenu({ payload: { generation, redo } }); },
     resize(width) { viewport = width; return dispatch("resize"); },
@@ -179,8 +221,10 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
     },
     unmount() {
       app.unmount();
+      if (nativePen) delete globalThis.isTauri;
       delete globalThis.window;
       assert.equal(listeners.size, 0);
+      assert.equal(frames.size, 0);
     },
   };
 }

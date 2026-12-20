@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Local Notebook selection, search, reading, backlinks, source saves and note creation in the main window",
+  "description": "Local Notebook selection, search, reading, backlinks, source saves, note creation and sketch assets in the main window",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -16,7 +16,10 @@
     "allow-update-draft",
     "allow-close-with-drafts",
     "allow-cancel-draft-close",
+    "allow-publish-sketch",
+    "allow-read-sketch",
     "allow-set-markdown-history-menu",
+    "allow-set-sketch-pen",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

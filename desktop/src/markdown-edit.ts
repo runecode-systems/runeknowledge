@@ -1,3 +1,5 @@
+import type { SketchTarget } from "./sketch-reference";
+
 export interface EditorSelection {
   start: number;
   end: number;
@@ -27,7 +29,7 @@ export const markdownCommands = [
 
 export type MarkdownCommand = (typeof markdownCommands)[number]["id"];
 
-function splitsSurrogate(text: string, offset: number) {
+export function splitsSurrogate(text: string, offset: number) {
   const left = text.charCodeAt(offset - 1);
   const right = text.charCodeAt(offset);
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
@@ -178,6 +180,7 @@ export function replay(text: string, edit: TextTransaction, redo: boolean): Edit
 }
 
 export interface EditorBinding {
+  readonly sketchTarget: SketchTarget | undefined;
   key: symbol;
   current(): boolean;
   writable(): boolean;

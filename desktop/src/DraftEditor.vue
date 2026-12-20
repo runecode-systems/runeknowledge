@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import NoteReader from "./NoteReader.vue";
+import SketchPad from "./SketchPad.vue";
+import { useEditorSketch } from "./useEditorSketch";
+import { useSketchPenOwner } from "./useSketchPen";
+import type { SketchNotice } from "./sketch-reference";
 import {
   appendTransaction, applyCommand, markdownCommands, replay, transaction,
   type EditorBinding, type EditorSelection, type EditorState, type MarkdownCommand, type TextTransaction,
@@ -15,6 +19,8 @@ const props = defineProps<{
   saving: boolean;
   recovering: boolean;
   dirty: boolean;
+  reportSketch: (notice: SketchNotice, notebookLabel: string) => void;
+  notebookLabel: string;
 }>();
 const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
@@ -34,7 +40,44 @@ const menuHistory = computed(() => {
     redo: writable ? binding.history.redo.at(-1) : undefined,
   };
 });
-defineExpose({ field, menuHistory, moveMenuHistory });
+defineExpose({ field, menuHistory, moveMenuHistory, interruptSketch });
+
+const notebookLabel = props.notebookLabel;
+const sketch = useEditorSketch(binding, field,
+  () => binding === props.binding,
+  snapshot, (before, after) => {
+    breakInputRun();
+    record(before, after);
+    restore(after, true);
+  }, notice => props.reportSketch(notice, notebookLabel));
+const { panel: sketchPanel, toggle: sketchToggle } = sketch;
+const activateSketchPen = useSketchPenOwner(sketchPanel);
+const sketchPad = ref<InstanceType<typeof SketchPad> | null>(null);
+
+function interruptSketch() {
+  // End the gesture while keeping the native route available for a fresh contact.
+  sketchPad.value?.interrupt();
+}
+
+function leaveSketchPanel(event: FocusEvent) {
+  if (sketchPanel.value?.contains(event.relatedTarget as Node | null)) return;
+  interruptSketch();
+  sketch.losePublicationFocus();
+}
+
+function keepSketchFocus(event: MouseEvent) {
+  const target = event.target as HTMLElement;
+  if (event.button === 0 && target.closest("button") &&
+      sketchPanel.value?.contains(target.ownerDocument.activeElement)) event.preventDefault();
+}
+
+function escapeSketch(event: KeyboardEvent) {
+  if (!event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    sketch.cancel();
+  }
+}
+
 
 let paletteEntry: EditorState | undefined;
 let beforeInput: EditorSelection | undefined;
@@ -380,6 +423,9 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
         :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
         @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
+      <button ref="sketchToggle" class="control" type="button"
+        :disabled="commandsBlocked || !binding.sketchTarget" :aria-disabled="!!sketch.edit.value"
+        :aria-expanded="!!sketch.edit.value" @mousedown="keepFieldFocus" @click="sketch.open">Insert Sketch</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
         :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
       <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
@@ -394,6 +440,20 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         {{ command.label }} <kbd aria-hidden="true">{{ commandShortcut(command, false) }}</kbd>
       </button>
     </div>
+    <section v-if="sketch.edit.value" ref="sketchPanel" class="sketch-panel"
+      tabindex="-1" aria-label="Sketch editor" @focusin="activateSketchPen"
+      @focusout="leaveSketchPanel" @keydown.esc="escapeSketch" @mousedown="keepSketchFocus">
+      <div role="status">
+        <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
+        <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>
+      </div>
+      <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
+        :panel="sketchPanel" :blocked="commandsBlocked || sketch.stale.value || sketch.publishing.value"
+        @publish="sketch.publish" />
+      <button class="control" type="button" @click="sketch.cancel">
+        {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}
+      </button>
+    </section>
     <div class="edit-split">
       <div class="edit-source">
         <label :for="id">Markdown source</label>
@@ -401,7 +461,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
           :readonly="saving || recovering || draft.result === 'comparison'" spellcheck="false" autocapitalize="off" autocomplete="off"
           @beforeinput="prepareInput" @input="change" @compositionstart="startComposition"
           @compositionend="endComposition" @focus="focusField" @blur="blurField"
-          @pointerdown="breakInputRun" />
+          @pointerdown="breakInputRun" @select="sketch.checkAnchor" @selectionchange="sketch.checkAnchor" />
       </div>
       <section class="side-preview" aria-label="Live preview">
         <h3>Live preview</h3>

@@ -2371,11 +2371,13 @@ dependencies = [
 name = "runeknowledge-desktop"
 version = "0.0.3"
 dependencies = [
+ "gtk",
  "rfd",
  "runeknowledge",
  "serde",
  "tauri",
  "tauri-build",
+ "webkit2gtk",
 ]
 
 [[package]]

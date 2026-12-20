@@ -1,0 +1,387 @@
+use std::cell::RefCell;
+
+use gtk::{
+    gdk::{self, AxisUse, DeviceToolType, EventType, InputSource, ModifierType},
+    glib::{self, Propagation, SignalHandlerId},
+    prelude::*,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{
+    WebviewWindow,
+    ipc::{Channel, JavaScriptChannelId},
+};
+use webkit2gtk::{SettingsExt, WebView, WebViewExt};
+
+#[derive(Clone, Copy, Deserialize)]
+pub(crate) struct Bounds {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl Bounds {
+    fn valid(self) -> bool {
+        [self.left, self.top, self.right, self.bottom]
+            .into_iter()
+            .all(f64::is_finite)
+            && self.left >= 0.0
+            && self.top >= 0.0
+            && self.left < self.right
+            && self.top < self.bottom
+    }
+
+    fn contains(self, x: f64, y: f64) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum PenEvent {
+    Down {
+        x: f64,
+        y: f64,
+        pressure: f64,
+        eraser: bool,
+    },
+    Move {
+        x: f64,
+        y: f64,
+        pressure: f64,
+    },
+    Up,
+    Cancel,
+    Disarmed,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Message {
+    generation: u64,
+    sequence: u64,
+    #[serde(flatten)]
+    event: PenEvent,
+}
+
+struct Contact {
+    device: gdk::Device,
+    tool: gdk::DeviceTool,
+    canceled: bool,
+}
+
+struct Route {
+    generation: u64,
+    sequence: u64,
+    channel: Channel<Message>,
+    bounds: Bounds,
+    zoom: f64,
+    widget_size: (i32, i32, i32),
+    handlers: Vec<SignalHandlerId>,
+    contact: Option<Contact>,
+}
+
+impl Route {
+    fn next_message(&mut self, event: PenEvent) -> Message {
+        self.sequence += 1;
+        Message {
+            generation: self.generation,
+            sequence: self.sequence,
+            event,
+        }
+    }
+
+    fn send(&mut self, event: PenEvent) -> bool {
+        let message = self.next_message(event);
+        self.channel.send(message).is_ok()
+    }
+
+    fn disconnect(mut self, view: &WebView) {
+        let message = self.next_message(PenEvent::Disarmed);
+        for handler in self.handlers {
+            view.disconnect(handler);
+        }
+        defer_channel_close(self.channel, Some(message));
+    }
+
+    fn cancel_contact(&mut self) {
+        if let Some(contact) = &mut self.contact
+            && !contact.canceled
+        {
+            contact.canceled = true;
+            self.send(PenEvent::Cancel);
+        }
+    }
+
+    fn point(&self, view: &WebView, event: &gdk::Event) -> Option<(f64, f64, f64)> {
+        // As in Wry's synthetic mouse path, coordinates in the WebView's own
+        // GDK window are logical pixels. Page zoom alone converts them to CSS px.
+        let window = event.window()?;
+        if !view.has_window() || Some(window) != WidgetExt::window(view) {
+            return None;
+        }
+        let (x, y) = event.coords()?;
+        let (x, y) = (x / self.zoom, y / self.zoom);
+        let pressure = event.axis(AxisUse::Pressure)?;
+        (self.bounds.contains(x, y) && (0.0..=1.0).contains(&pressure)).then_some((x, y, pressure))
+    }
+
+    fn event(&mut self, view: &WebView, event: &gdk::Event, geometry_current: bool) -> Propagation {
+        let kind = event.event_type();
+        use EventType::{
+            ButtonPress, ButtonRelease, DoubleButtonPress, MotionNotify, TripleButtonPress,
+        };
+        match kind {
+            ButtonPress | ButtonRelease | DoubleButtonPress | TripleButtonPress
+                if event.button() == Some(1) => {}
+            MotionNotify
+                if event
+                    .state()
+                    .is_some_and(|state| state.contains(ModifierType::BUTTON1_MASK)) => {}
+            _ => return Propagation::Proceed,
+        }
+        let Some(device) = event.source_device() else {
+            return Propagation::Proceed;
+        };
+        let source = device.source();
+        if !matches!(source, InputSource::Pen | InputSource::Eraser) || event.is_send_event() {
+            return Propagation::Proceed;
+        }
+        let Some(tool) = event.device_tool() else {
+            return Propagation::Proceed;
+        };
+        if kind == ButtonPress {
+            let eraser = match tool.tool_type() {
+                DeviceToolType::Eraser => true,
+                DeviceToolType::Pen => source == InputSource::Eraser,
+                _ => return Propagation::Proceed,
+            };
+            // A genuine press starts a new contact even if GTK missed the
+            // previous lift. Double/triple press companions follow ownership below.
+            self.cancel_contact();
+            self.contact = None;
+            if !geometry_current {
+                return Propagation::Proceed;
+            }
+            let Some((x, y, pressure)) = self.point(view, event) else {
+                return Propagation::Proceed;
+            };
+            if self.send(PenEvent::Down {
+                x,
+                y,
+                pressure,
+                eraser,
+            }) {
+                self.contact = Some(Contact {
+                    device,
+                    tool,
+                    canceled: false,
+                });
+                return Propagation::Stop;
+            }
+            return Propagation::Proceed;
+        }
+
+        if let Some(contact) = &self.contact {
+            if contact.device != device || contact.tool != tool {
+                return Propagation::Proceed;
+            }
+            if kind == ButtonRelease {
+                let canceled = contact.canceled;
+                self.contact = None;
+                if !canceled {
+                    self.send(PenEvent::Up);
+                }
+            } else if kind == MotionNotify && !contact.canceled {
+                if let Some((x, y, pressure)) = self.point(view, event) {
+                    self.send(PenEvent::Move { x, y, pressure });
+                } else {
+                    // Keep ownership through lift even after leaving the clip.
+                    self.cancel_contact();
+                }
+            }
+            return Propagation::Stop;
+        }
+        Propagation::Proceed
+    }
+}
+
+fn widget_size(view: &WebView) -> (i32, i32, i32) {
+    (
+        view.allocated_width(),
+        view.allocated_height(),
+        view.scale_factor(),
+    )
+}
+
+fn page_zoom(view: &WebView) -> f64 {
+    if WebViewExt::settings(view).is_some_and(|settings| settings.is_zoom_text_only()) {
+        1.0
+    } else {
+        view.zoom_level()
+    }
+}
+
+// All widget operations run on the GTK thread. The high-water mark survives
+// disarm so a delayed command cannot resurrect a route for the previous pane.
+thread_local! {
+    static ROUTE: RefCell<(u64, Option<Route>)> = const { RefCell::new((0, None)) };
+}
+
+fn defer_channel_close(channel: Channel<Message>, message: Option<Message>) {
+    // GTK can emit focus-out and unmap while Wry is destroying its window
+    // under a mutable WindowsStore borrow. Both send and the last Channel drop
+    // evaluate JavaScript synchronously. Wait for GTK to return to its main loop.
+    // If the window is gone, Wry's original window/webview lookup skips eval.
+    glib::idle_add_once(move || {
+        if let Some(message) = message {
+            let _ = channel.send(message);
+        }
+        drop(channel);
+    });
+}
+
+fn disconnect(view: &WebView) {
+    let route = ROUTE.with_borrow_mut(|(_, slot)| slot.take());
+    if let Some(route) = route {
+        route.disconnect(view);
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_sketch_pen(
+    window: WebviewWindow,
+    generation: u64,
+    bounds: Option<Bounds>,
+    channel: Option<JavaScriptChannelId>,
+) -> Result<(), &'static str> {
+    if window.label() != "main" {
+        return Err("invalid_pen_window");
+    }
+    if bounds.is_some_and(|bounds| !bounds.valid()) || bounds.is_some() != channel.is_some() {
+        return Err("invalid_pen_route");
+    }
+    let channel = channel.map(|id| id.channel_on(window.as_ref().clone()));
+    window
+        .with_webview(move |platform| {
+            let view = platform.inner();
+            let previous = ROUTE.with_borrow_mut(|(latest, slot)| {
+                if generation < *latest || (generation == *latest && bounds.is_some()) {
+                    return Err(());
+                }
+                *latest = generation;
+                Ok(slot.take())
+            });
+            let Ok(previous) = previous else {
+                if let Some(channel) = channel {
+                    defer_channel_close(channel, None);
+                }
+                return;
+            };
+            let (Some(bounds), Some(channel)) = (bounds, channel) else {
+                if let Some(previous) = previous {
+                    previous.disconnect(&view);
+                }
+                return;
+            };
+            let zoom = page_zoom(&view);
+            let mut route = Route {
+                generation,
+                sequence: 0,
+                channel,
+                bounds,
+                zoom,
+                widget_size: widget_size(&view),
+                handlers: Vec::new(),
+                contact: None,
+            };
+            if let Some(mut previous) = previous {
+                // A geometry update cancels ink, but the same physical lift
+                // still belongs to the old contact.
+                route.contact = previous.contact.take().map(|mut contact| {
+                    contact.canceled = true;
+                    contact
+                });
+                previous.disconnect(&view);
+            }
+            if !view.is_mapped() || !view.has_focus() || !zoom.is_finite() || zoom <= 0.0 {
+                route.disconnect(&view);
+                return;
+            }
+            route.handlers = vec![
+                view.connect_event(|view, event| {
+                    if event.event_type() == EventType::GrabBroken {
+                        disconnect(view);
+                        return Propagation::Proceed;
+                    }
+                    ROUTE.with_borrow_mut(|(_, current)| {
+                        let Some(current) = current else {
+                            return Propagation::Proceed;
+                        };
+                        let geometry_current = page_zoom(view) == current.zoom
+                            && widget_size(view) == current.widget_size;
+                        if !geometry_current {
+                            current.cancel_contact();
+                            // Suppress only an owned contact until the renderer
+                            // supplies bounds for the new scale or size.
+                        }
+                        current.event(view, event, geometry_current)
+                    })
+                }),
+                view.connect_focus_out_event(|view, _| {
+                    disconnect(view);
+                    Propagation::Proceed
+                }),
+                view.connect_grab_notify(|view, was_shadowed| {
+                    if !was_shadowed {
+                        disconnect(view);
+                    }
+                }),
+                view.connect_unmap(disconnect),
+            ];
+            ROUTE.with_borrow_mut(|(_, slot)| *slot = Some(route));
+        })
+        .map_err(|_| "pen_webview_unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn channel_close_sends_and_drops_only_after_returning_to_the_main_loop() {
+        struct DropProbe(Arc<Mutex<Vec<&'static str>>>);
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push("drop");
+            }
+        }
+
+        let context = glib::MainContext::default();
+        let _owner = context.acquire().unwrap();
+        for (message, expected) in [
+            (
+                Some(Message {
+                    generation: 1,
+                    sequence: 2,
+                    event: PenEvent::Disarmed,
+                }),
+                &["send", "drop"][..],
+            ),
+            (None, &["drop"][..]),
+        ] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let probe = DropProbe(Arc::clone(&events));
+            let channel = Channel::new(move |_| {
+                probe.0.lock().unwrap().push("send");
+                Ok(())
+            });
+            defer_channel_close(channel, message);
+            assert!(events.lock().unwrap().is_empty());
+
+            assert!(context.iteration(false));
+            assert_eq!(*events.lock().unwrap(), expected);
+        }
+    }
+}
