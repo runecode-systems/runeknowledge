@@ -405,7 +405,7 @@ mark {
 
 .split-note-results button { text-align: start; }
 
-.new-note-dialog {
+:is(.new-note-dialog, .ink-settings) {
   box-sizing: border-box;
   width: min(34rem, calc(100% - 2rem));
   max-height: calc(100% - 2rem);
@@ -417,9 +417,16 @@ mark {
   padding: 1.25rem;
 }
 
-.new-note-dialog::backdrop {
+:is(.new-note-dialog, .ink-settings)::backdrop {
   background: rgb(0 0 0 / 45%);
 }
+
+.ink-settings { block-size: min(38rem, calc(100% - 2rem)); }
+.ink-settings fieldset { margin-block: .75rem; }
+.ink-settings label { display: grid; gap: .25rem; margin-block: .35rem; }
+.ink-settings select { max-inline-size: 100%; }
+.ink-settings form { margin-block-start: 1rem; }
+.ink-detection-surface { inline-size: 100%; block-size: 7rem; }
 
 .new-note-path {
   display: block;
@@ -589,4 +596,25 @@ mark {
   background: color-mix(in srgb, var(--selection-marker) 17%, transparent);
   border-bottom: 1px solid var(--selection-marker);
   margin-inline-end: .15em;
+}
+
+.ink-rail-slot { position: relative; display: flow-root; }
+.sketch-tools.ink-tools-at-tip {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  width: max-content;
+  margin: 0;
+  padding: .6rem;
+  overflow: auto;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: .35rem;
+}
+.ink-tools-at-tip .ink-palette-panel {
+  position: static;
+  box-sizing: border-box;
+  width: auto;
+  border: 0;
+  padding: .45rem 0;
 }

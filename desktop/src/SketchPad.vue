@@ -4,7 +4,9 @@ import { DEFAULT_PEN_WIDTH, HEIGHT, WIDTH, MIN_PAINT_WIDTH, MAX_PAINT_WIDTH, Ske
   pathOf, toolFor, type InkMode, type InkTool, type Paint, type Point, type Stroke } from "./sketch-ink";
 import { currentPaint, preferences, rememberColor, selectPaint, tools, updateStyle, type PaintTool } from "./ink-preferences";
 import InkPalette from "./InkPalette.vue";
-import { useSketchPen, type PenEvent } from "./useSketchPen";
+import { bindingEnabled, buttonSlots, createPenButtonController, type InkActionHandlers, type InkPosition, type SideEvent } from "./pen-buttons";
+import { inkSettingsOpen, penBindings, verifiedPen } from "./ink-button-preferences";
+import { geometry, useSketchPen, type PenEvent } from "./useSketchPen";
 
 const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean; cannotPublish?: boolean; noteStatus: string; panel: HTMLElement | null }>();
 const emit = defineEmits<{ publish: [strokes: readonly Stroke[]] }>();
@@ -12,8 +14,9 @@ const sketch = shallowRef(new Sketch(props.strokes));
 const clipId = useId();
 const surface = ref<SVGSVGElement | null>(null);
 const mode = ref<InkMode>("pen");
+const temporaryErase = ref(false);
 const erasing = ref(false);
-const tool = computed<InkTool>(() => erasing.value ? "erase" : "draw");
+const tool = computed<InkTool>(() => (erasing.value || temporaryErase.value) ? "erase" : "draw");
 let pressureEnabled = false;
 let pressureSeen = false;
 const status = ref("");
@@ -61,7 +64,7 @@ function finish(id: number, message = "", completed = false) {
   triggerRef(sketch);
 }
 
-function interrupt() {
+function interruptStroke() {
   const active = sketch.value.active;
   if (active) {
     finish(active.id, "Visible edits kept.");
@@ -69,10 +72,25 @@ function interrupt() {
   }
 }
 
-onMounted(() => window.addEventListener("blur", interrupt));
+function interrupt() {
+  interruptStroke();
+  penButtons.cancel();
+  restartNativeStroke = false;
+  if (floatingPalette.value) void closePalette();
+}
+
+onMounted(() => {
+  window.addEventListener("blur", interrupt);
+  window.addEventListener("pointerdown", dismissOutside, true);
+  window.addEventListener("resize", dismissFloating);
+  window.addEventListener("scroll", dismissOnScroll, true);
+});
 onBeforeUnmount(() => {
   paletteOpening = undefined;
   window.removeEventListener("blur", interrupt);
+  window.removeEventListener("pointerdown", dismissOutside, true);
+  window.removeEventListener("resize", dismissFloating);
+  window.removeEventListener("scroll", dismissOnScroll, true);
 });
 
 function down(event: PointerEvent) {
@@ -157,13 +175,64 @@ function append(id: number, point: Point) {
 // Native and DOM samples share the SVG inverse, ink limits, and undo history.
 // DOM pointer IDs are non-negative. The native route owns one contact at a time.
 const nativeId = -1;
+let restartNativeStroke = false;
+
+const inkActions: InkActionHandlers = {
+  undo() {
+    interruptStroke();
+    restartNativeStroke = false;
+    history(false);
+  },
+  toggleHighlighter() {
+    selectTool(preferences.value.tool === "Highlighter" ? preferences.value.pen : "Highlighter");
+  },
+  openPalette(position) {
+    void openPalette(position, true);
+  },
+  temporaryErase(active) {
+    if (sketch.value.active?.id === nativeId && nativeStrokeTool !== "erase-end") {
+      finish(nativeId);
+      restartNativeStroke = true;
+    }
+    temporaryErase.value = active;
+  },
+};
+const penButtons = createPenButtonController(inkActions);
+let nativeStrokeTool: InkTool | "erase-end" = "draw";
+
+function sideEvent(event: SideEvent) {
+  if (event.phase === "cancel" || event.phase === "unavailable") {
+    penButtons.cancel();
+    restartNativeStroke = false;
+    dismissFloating();
+    if (event.phase === "unavailable") {
+      verifiedPen.value = undefined;
+      status.value = "Pen buttons unavailable. Detect buttons again in Settings → Ink.";
+    }
+  } else if (event.phase === "move") {
+    penButtons.move(event);
+  } else if ("source" in event) {
+    const pen = verifiedPen.value;
+    const slot = buttonSlots.find(slot => pen?.source === event.source && pen.buttons[slot] === event.button);
+    if (slot === undefined) return;
+    if (event.phase === "down") penButtons.down(slot, penBindings.value[slot], event);
+    else penButtons.up(slot, event);
+  }
+}
+function cancelNative() {
+  finish(nativeId, "Input canceled. Visible edits kept.");
+  penButtons.cancel();
+  restartNativeStroke = false;
+}
+
 function nativeEvent(event: PenEvent, inverse: DOMMatrix) {
   if (event.phase === "up") {
+    restartNativeStroke = false;
     finish(nativeId, "", true);
     return;
   }
   if (event.phase === "cancel") {
-    finish(nativeId, "Input canceled. Visible edits kept.");
+    cancelNative();
     return;
   }
   if (event.phase === "outside") {
@@ -173,56 +242,137 @@ function nativeEvent(event: PenEvent, inverse: DOMMatrix) {
   }
   const active = sketch.value.active;
   if (event.phase === "down" && !active) {
+    if (!event.eraser) penButtons.beforeTip();
+    restartNativeStroke = false;
+    const selected = event.eraser ? "erase" : tool.value;
+    nativeStrokeTool = event.eraser ? "erase-end" : selected;
     const paint = prepareContact();
     const point = pointFor(event.x, event.y, inverse, event.pressure, paint);
-    if (point) begin(nativeId, event.eraser ? "erase" : tool.value, point, paint);
+    if (point) begin(nativeId, selected, point, paint);
+  } else if (event.phase === "move" && restartNativeStroke) {
+    const paint = prepareContact();
+    const point = pointFor(event.x, event.y, inverse, event.pressure, paint);
+    if (point) {
+      restartNativeStroke = false;
+      nativeStrokeTool = tool.value;
+      begin(nativeId, nativeStrokeTool, point, paint);
+    }
   } else if (event.phase === "move" && active?.id === nativeId) {
     const point = pointFor(event.x, event.y, inverse, event.pressure, active.paint);
     if (point) append(nativeId, point);
     else sketch.value.leave(nativeId);
     triggerRef(sketch);
+    triggerRef(sketch);
   }
 }
 
-const nativePen = useSketchPen(surface, () => props.panel, () => !props.blocked && mode.value === "pen",
-  nativeEvent, () => finish(nativeId, "Input canceled. Visible edits kept."),
-  () => { status.value = nativeUnavailable; });
+const nativePen = useSketchPen(surface, () => props.panel,
+  () => !props.blocked && !inkSettingsOpen.value && mode.value === "pen",
+  nativeEvent, cancelNative,
+  () => { status.value = nativeUnavailable; },
+  {
+    mode: () => {
+      const pen = verifiedPen.value;
+      if (!pen) return;
+      const buttons = buttonSlots.filter(slot => bindingEnabled(penBindings.value[slot])).map(slot => pen.buttons[slot]);
+      if (buttons.length) return { mode: "bound", source: pen.source, buttons };
+    },
+    receive: sideEvent,
+    reset: dismissFloating,
+  });
 
 const paletteOpen = ref(false);
+const rail = ref<HTMLElement | null>(null);
+const railSlot = ref<HTMLElement | null>(null);
+const floatingPalette = ref<{ left: string; top: string; maxWidth: string; maxHeight: string }>();
+const slotHeight = ref<string>();
 const paletteUnavailable = "Couldn’t pause native pen input. Try opening Color again.";
-let paletteOpening: Promise<void> | undefined;
-async function togglePalette() {
-  if (paletteOpen.value || paletteOpening) {
-    paletteOpen.value = false;
-    paletteOpening = undefined;
-    // Hide the controls before GTK can claim their screen area again.
-    await nextTick();
-    if (!paletteOpening && !paletteOpen.value) nativePen?.resume();
-    return;
-  }
-  if (!nativePen) {
-    paletteOpen.value = true;
-    return;
-  }
-  const opening = nativePen.pause();
-  paletteOpening = opening;
-  try {
-    await opening;
-    if (paletteOpening === opening) {
-      paletteOpen.value = true;
-      if (status.value === paletteUnavailable) status.value = "";
-    }
-  } catch {
-    if (paletteOpening === opening) {
-      status.value = paletteUnavailable;
-      nativePen.resume();
-    }
-  } finally {
-    if (paletteOpening === opening) paletteOpening = undefined;
+let paletteOpening: Promise<boolean> | undefined;
+
+async function closePalette(restoreFocus = false) {
+  paletteOpen.value = false;
+  floatingPalette.value = undefined;
+  slotHeight.value = undefined;
+  paletteOpening = undefined;
+  await nextTick();
+  // Hide the controls before GTK can claim their screen area again.
+  if (!paletteOpening && !paletteOpen.value) {
+    nativePen?.resume();
+    if (restoreFocus) rail.value?.focus({ preventScroll: true });
   }
 }
 
-watch(() => props.blocked, blocked => { if (blocked) interrupt(); });
+function dismissFloating() {
+  if (floatingPalette.value) void closePalette();
+}
+
+function dismissOutside(event: PointerEvent) {
+  if (!rail.value?.contains(event.target as Node)) dismissFloating();
+}
+
+function dismissOnScroll(event: Event) {
+  if (!rail.value?.contains(event.target as Node)) dismissFloating();
+}
+
+function dismissPalette() {
+  if (!paletteOpen.value && !paletteOpening) return false;
+  void closePalette(true);
+  return true;
+}
+
+async function openPalette(position?: InkPosition, watchProximity = false) {
+  if (props.blocked || inkSettingsOpen.value || paletteOpen.value || paletteOpening) return;
+  if (position) {
+    const paper = surface.value && geometry(surface.value)?.bounds;
+    const slot = railSlot.value?.getBoundingClientRect();
+    if (!paper || !slot || position.x < paper.left || position.x >= paper.right ||
+        position.y < paper.top || position.y >= paper.bottom) return;
+    const width = Math.min(360, paper.right - paper.left);
+    const height = Math.min(250, paper.bottom - paper.top);
+    const left = Math.max(paper.left, Math.min(position.x + 12, paper.right - width));
+    const top = Math.max(paper.top, Math.min(position.y + 12, paper.bottom - height));
+    slotHeight.value = `${slot.height}px`;
+    floatingPalette.value = {
+      left: `${left - slot.left}px`, top: `${top - slot.top}px`,
+      maxWidth: `${width}px`, maxHeight: `${height}px`,
+    };
+  }
+  const opening = nativePen?.pause(watchProximity);
+  if (opening) {
+    paletteOpening = opening;
+    try {
+      if (!await opening) {
+        if (paletteOpening === opening) void closePalette();
+        return;
+      }
+    } catch {
+      if (paletteOpening === opening) {
+        status.value = paletteUnavailable;
+        void closePalette();
+      }
+      return;
+    }
+    if (paletteOpening !== opening) return;
+    paletteOpening = undefined;
+  }
+  paletteOpen.value = true;
+  if (status.value === paletteUnavailable) status.value = "";
+  if (position) {
+    await nextTick();
+    if (floatingPalette.value) rail.value?.focus({ preventScroll: true });
+  }
+}
+
+function togglePalette() {
+  if (paletteOpen.value || paletteOpening) void closePalette();
+  else void openPalette();
+}
+
+watch([() => props.blocked, inkSettingsOpen], ([blocked, settings]) => {
+  if (!blocked && !settings) return;
+  interrupt();
+  if (paletteOpen.value || paletteOpening) void closePalette();
+}, { flush: "sync" });
 
 function changeMode(event: Event) {
   interrupt();
@@ -233,7 +383,9 @@ function changeMode(event: Event) {
 }
 
 function selectTool(next: PaintTool | "erase") {
-  interrupt();
+  interruptStroke();
+  penButtons.cancel();
+  restartNativeStroke = false;
   erasing.value = next === "erase";
   if (next !== "erase") selectPaint(next);
 }
@@ -251,14 +403,25 @@ function toolShortcut(event: KeyboardEvent) {
     || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
     || ["SELECT", "INPUT", "TEXTAREA"].includes((event.target as HTMLElement | null)?.tagName ?? "")) return;
   const key = event.key.toLowerCase();
+  if (key === "p") {
+    event.preventDefault();
+    if (event.repeat) return;
+    if (paletteOpen.value || paletteOpening) void closePalette(true);
+    else {
+      const paper = surface.value && geometry(surface.value)?.bounds;
+      if (paper) void openPalette({ x: paper.left, y: paper.top });
+    }
+    return;
+  }
   if (key !== "d" && key !== "e") return;
   event.preventDefault();
   if (!event.repeat) selectTool(key === "d" ? preferences.value.pen : "erase");
 }
 
-defineExpose({ interrupt, toolShortcut });
+defineExpose({ dismissPalette, interrupt, toolShortcut });
 
 function history(redo: boolean) {
+  if (props.blocked || sketch.value.active) return;
   if (redo) sketch.value.redo();
   else sketch.value.undo();
   triggerRef(sketch);
@@ -275,11 +438,13 @@ function publish(event: MouseEvent) {
 
 <template>
   <div class="ink-pad">
-  <fieldset class="sketch-tools" aria-label="Ink tools" :disabled="blocked">
+  <div ref="railSlot" class="ink-rail-slot" :style="{ height: slotHeight }">
+  <fieldset ref="rail" class="sketch-tools" aria-label="Ink tools" tabindex="-1" :disabled="blocked"
+    :class="{ 'ink-tools-at-tip': paletteOpen && floatingPalette }" :style="paletteOpen ? floatingPalette : undefined">
     <div class="sketch-tool-group" role="group" aria-label="Ink tool">
       <button v-for="pen in tools" :key="pen" class="control" type="button"
         :aria-keyshortcuts="pen === preferences.pen ? 'D' : undefined"
-        :aria-pressed="!erasing && preferences.tool === pen"
+        :aria-pressed="tool === 'draw' && preferences.tool === pen"
         :title="pen === 'Fountain' ? 'Uses pen pressure when available, otherwise fixed width' : undefined"
         @click="selectTool(pen)">{{ pen }}</button>
       <button class="control" type="button" aria-keyshortcuts="E" :aria-pressed="tool === 'erase'"
@@ -287,7 +452,7 @@ function publish(event: MouseEvent) {
     </div>
     <div class="sketch-tool-group" role="group" aria-label="Stroke history">
       <button class="control" type="button" aria-label="Undo stroke" :disabled="!!sketch.active || !sketch.past.length"
-        @click="history(false)">Undo</button>
+        @click="inkActions.undo()">Undo</button>
       <button class="control" type="button" aria-label="Redo stroke" :disabled="!!sketch.active || !sketch.future.length"
         @click="history(true)">Redo</button>
     </div>
@@ -304,6 +469,7 @@ function publish(event: MouseEvent) {
     </label>
     <InkPalette :open="paletteOpen" @toggle="togglePalette" />
   </fieldset>
+  </div>
   <svg ref="surface" class="sketch-surface" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
     fill="#182525" role="img" aria-label="Ink drawing surface"
     @pointerdown="!blocked && down($event)" @pointermove="move($event)"

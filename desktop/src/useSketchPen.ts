@@ -1,5 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { onBeforeUnmount, onUnmounted, shallowRef, watch, type Ref } from "vue";
+import type { SideEvent } from "./pen-buttons";
 import { HEIGHT, WIDTH } from "./sketch-ink";
 
 type Bounds = { left: number; top: number; right: number; bottom: number };
@@ -10,14 +11,14 @@ export type PenEvent =
   | { phase: "outside" }
   | { phase: "up" }
   | { phase: "cancel" };
-type Message = (PenEvent | { phase: "disarmed" }) & { generation: number; sequence: number };
+type Message = (PenEvent | { phase: "disarmed" } | { phase: "reset" } | { phase: "side"; event: SideEvent }) & { generation: number; sequence: number };
 
 let nextGeneration = 0;
 const owner = shallowRef<{ panel: HTMLElement }>();
 // Panels share one GTK route. A palette can cover paper in either pane.
 const palettePauses = shallowRef(0);
 
-function usesNativePen() {
+export function usesNativePen() {
   return /Linux/.test(navigator.platform) && isTauri();
 }
 
@@ -35,7 +36,7 @@ export function useSketchPenOwner(panel: Ref<HTMLElement | null>) {
   };
 }
 
-function geometry(svg: SVGSVGElement) {
+export function geometry(svg: SVGSVGElement) {
   const style = window.getComputedStyle(svg);
   if (style.visibility !== "visible" || Number(style.opacity) === 0) return;
   const viewport = window.visualViewport;
@@ -84,35 +85,48 @@ export function useSketchPen(
   receive: (event: PenEvent, inverse: DOMMatrix) => void,
   interrupt: () => void,
   unavailable: () => void,
+  side?: {
+    mode: () => { mode: "detect" } | { mode: "bound"; source: number; buttons: number[] } | undefined;
+    receive: (event: SideEvent) => void;
+    reset?: () => void;
+  },
 ) {
   if (!usesNativePen()) return;
 
-  let route: { generation: number; key: string; channel: Channel<Message> } | undefined;
+  let route: { generation: number; sequence: number; key: string; channel: Channel<Message> } | undefined;
   let frame = 0;
   let failedKey: string | undefined;
   let blurred = false;
   let paused = false;
+  let monitoringPause = false;
+  let pauseGeneration = 0;
 
-  function pause() {
+  function pause(watchProximity = false) {
+    const watch = watchProximity && route && { generation: route.generation, sequence: route.sequence };
+    monitoringPause = !!watch;
+    if (monitoringPause) interrupt();
     if (!paused) {
       paused = true;
       palettePauses.value++;
     }
     // Disarm even if a previous route has already been detached locally.
     // The generation also invalidates any older arm still queued in GTK.
-    return invoke<void>("set_sketch_pen", { generation: ++nextGeneration });
+    pauseGeneration = ++nextGeneration;
+    return invoke<boolean>("set_sketch_pen", { generation: pauseGeneration, ...(watch && { watchProximity: watch }) });
   }
 
   function resume() {
     if (!paused) return;
     paused = false;
+    if (monitoringPause) detach(true);
+    monitoringPause = false;
     palettePauses.value--;
   }
 
   function armedSurface() {
     const svg = surface.value;
     const doc = svg?.ownerDocument;
-    if (!palettePauses.value && owner.value?.panel === panel() && enabled() && svg?.isConnected &&
+    if (!palettePauses.value && (side?.mode()?.mode === "detect" || owner.value?.panel === panel()) && enabled() && svg?.isConnected &&
         !blurred && doc?.hasFocus() && !doc.hidden) return svg;
   }
 
@@ -122,29 +136,52 @@ export function useSketchPen(
     route = undefined;
     channel.onmessage = () => {};
     interrupt();
-    if (disarm) void invoke("set_sketch_pen", { generation }).catch(() => {});
+    if (disarm) void invoke("set_sketch_pen", { generation: monitoringPause ? pauseGeneration : generation }).catch(() => {});
   }
 
   function refresh() {
     const svg = armedSurface();
     const current = svg && geometry(svg);
+    const sideMode = side?.mode();
     if (!svg || !current) {
-      detach(!palettePauses.value);
+      if (!monitoringPause) detach(!palettePauses.value);
+      else if (owner.value?.panel !== panel()) side?.reset?.();
       failedKey = undefined;
       return;
     }
-    if (route?.key === current.key || failedKey === current.key) return;
+    const key = current.key + JSON.stringify(sideMode ?? null);
+    if (route?.key === key || failedKey === key) return;
     // A newer arm supersedes the old geometry. GTK keeps suppression for
     // any owned contact until lift, while the renderer ends its ink now.
     detach(false);
     const generation = ++nextGeneration;
-    let sequence = 0;
     const channel = new Channel<Message>(event => {
       if (route?.generation !== generation || event.generation !== generation ||
-          event.sequence !== sequence + 1) return;
-      sequence = event.sequence;
+          event.sequence <= route.sequence) return;
+      if (event.sequence !== route.sequence + 1 && event.phase !== "reset") {
+        if (!sideMode) return;
+        failedKey = key;
+        detach(true);
+        unavailable();
+        if (monitoringPause) side?.reset?.();
+        return;
+      }
+      route.sequence = event.sequence;
+      if (event.phase === "reset") {
+        interrupt();
+        side?.reset?.();
+        return;
+      }
+      if (monitoringPause && event.phase === "disarmed") {
+        side?.reset?.();
+        return;
+      }
+      if (monitoringPause) {
+        if (event.phase === "side" && event.event.phase === "cancel") side?.reset?.();
+        return;
+      }
       if (event.phase === "disarmed") {
-        failedKey = current.key;
+        failedKey = key;
         detach(false);
         return;
       }
@@ -155,24 +192,35 @@ export function useSketchPen(
         refresh();
         return;
       }
+      if (event.phase === "side") {
+        const edge = event.event;
+        if ("x" in edge && !svg.contains(svg.ownerDocument.elementFromPoint(edge.x, edge.y))) {
+          side?.receive({ phase: "cancel" });
+        } else {
+          side?.receive(edge);
+        }
+        return;
+      }
       if (event.phase === "down" || event.phase === "move") {
         const { x, y, pressure } = event;
         const { left, top, right, bottom } = live.bounds;
         if (!(x >= left && x < right && y >= top && y < bottom)) return;
         if (!(pressure === null || (pressure >= 0 && pressure <= 1))) return;
         if (!svg.contains(svg.ownerDocument.elementFromPoint(x, y))) {
+          side?.receive({ phase: "cancel" });
           if (event.phase === "move") receive({ phase: "outside" }, live.inverse);
           return;
         }
       }
       receive(event, live.inverse);
     });
-    route = { generation, key: current.key, channel };
-    void invoke("set_sketch_pen", { generation, bounds: current.bounds, channel }).catch(() => {
+    route = { generation, sequence: 0, key, channel };
+    void invoke("set_sketch_pen", { generation, bounds: current.bounds, channel, ...(sideMode && { sideMode }) }).catch(() => {
       if (route?.generation !== generation) return;
-      failedKey = current.key;
+      failedKey = key;
       detach(true);
       unavailable();
+      if (monitoringPause) side?.reset?.();
     });
   }
 
@@ -197,9 +245,10 @@ export function useSketchPen(
   function lostFocus() {
     blurred = true;
     detach(true);
+    side?.reset?.();
   }
 
-  watch([surface, panel, enabled, owner], () => {
+  watch([surface, panel, enabled, owner, () => side?.mode()], () => {
     failedKey = undefined;
     start();
   }, { flush: "post" });
@@ -213,10 +262,9 @@ export function useSketchPen(
   window.visualViewport?.addEventListener("scroll", refresh);
   const document = window.document;
   function visibilityChanged() {
-    if (document.hidden) detach(true);
+    if (document.hidden) lostFocus();
     else {
-      failedKey = undefined;
-      start();
+      gainedFocus();
     }
   }
   document.addEventListener("visibilitychange", visibilityChanged);

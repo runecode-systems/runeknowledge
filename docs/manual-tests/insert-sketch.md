@@ -256,3 +256,59 @@ NOTE
    disabled. Choose **Add to note**, then Save normally. Close a reopened
    Ink window and check that **Commands** cannot format the hidden source
    until you switch to **Raw Markdown**.
+
+## Fedora GTK pen buttons on a ThinkPad
+
+Record the ThinkPad model, pen model, Fedora version, GTK/WebKit version,
+desktop session (Wayland or X11), and any OS pen button mapping. Start with a
+disposable Notebook and a fresh detection session.
+
+1. Use Tab and Enter to open **RuneKnowledge → Settings → Ink**, then
+   **Detect buttons**. Use one physical side switch for Button 1 and the other
+   for Button 2. For each switch, press and release once in hover, then press
+   and release with the tip held against the test surface. Record the source
+   name and GTK button number for all four observations. Each switch should
+   report the same number in hover and contact, and the two switches should
+   report different numbers. Check that mouse, touch, the tip, and the eraser
+   end leave the detection step unchanged. Rapid clicks may produce GTK
+   double-click companion events. Each physical press/release pair should
+   still count once.
+2. If a switch generates only an OS shortcut, a mouse event, or an alias of
+   the other switch, leave the bindings unavailable and record which step
+   could not be completed. Use **Stop detection** to exit an incomplete
+   check. Repeat detection after a driver remap, changing pens, or restarting
+   the app. The app can assess only the pen events delivered to its WebView.
+3. Use Tab to reach both buttons' **Tap** and **Hold** selects. Choose **None**
+   for one binding, test that it has no effect, then use **Restore default
+   bindings**. Verify changes survive a restart and become active again after
+   detection of the same mapping. Verify **Clear pen and bindings** removes
+   the mapping and restores the defaults for the next detection. Escape or
+   **Close Settings** should return focus to **Settings**.
+4. Open **Add Ink**, leave **Pen only** selected, and draw a pressure-varying
+   stroke. A quick Button 1 release should Undo once. Hold Button 1 for more
+   than 350 ms and check that Erase is active. Release and confirm Draw
+   returns without Undo. Press Button 1 again and bear down immediately on
+   the tip. The first contact should erase the mark, even before the hold
+   timer expires. Release the button during contact and move the tip. Verify
+   the next sample uses the previously chosen tool. Repeat with Erase already
+   selected and with the hardware eraser end. Compare tip pressure and
+   eraser-end strokes before and after detection.
+5. Repeat with a pending Tap and an active Hold. Leave the canvas, leave
+   proximity, switch focus to the source pane and to another application,
+   switch to **Mouse or trackpad**, or close the Ink panel. Release the switch
+   after returning. Check for neither a late Undo nor a stuck Erase, and
+   start a fresh pen stroke. In split view, check that a press applies only
+   to the owning panel. Use Tab and Enter to activate **Undo stroke**, and
+   check that **D** and **E** still select Draw and Erase while Ink has focus.
+6. Choose Ballpoint or Fountain and set its color and width. Tap Button 2
+   to select Highlighter and set a different color and width. Tap Button 2
+   twice, checking each tool retains its own settings. Hold Button 2 near
+   each edge of the paper. The existing tool and color controls should open
+   near the tip within the visible paper. Release the side button and use
+   the tip to select a control. Check that the release does not toggle
+   tools and using the controls does not draw on the paper.
+7. Close the near-tip controls with Escape or by clicking outside. Repeat
+   while lifting out of pen proximity, switching focus, and moving the
+   floating panel. Confirm the controls dismiss and a fresh tip stroke
+   works. With Ink focused, press **P** to open the same controls, use Tab
+   and Shift+Tab to navigate them, then press Escape to close them.

@@ -7,6 +7,7 @@ import DraftEditor from "./DraftEditor.vue";
 import type { SketchNotice, SketchTarget } from "./sketch-reference";
 import NoteReader from "./NoteReader.vue";
 import NoteHeading from "./NoteHeading.vue";
+import InkSettings from "./InkSettings.vue";
 import NoteActions from "./NoteActions.vue";
 import NotebookSearch from "./NotebookSearch.vue";
 import { useNotebookSearch } from "./useNotebookSearch";
@@ -668,6 +669,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
   </p>
   <header v-if="notebook" :inert="closePending" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
     <h1>RuneKnowledge</h1>
+    <InkSettings :disabled="closePending" />
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
     <button ref="newNoteButton" class="control" type="button" :disabled="newNoteUnavailable"
       @click="openNewNote">New Note</button>
@@ -690,6 +692,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <p v-if="creationUncertain" role="alert">Note creation could not be confirmed. Reopen the Notebook and check the destination before creating another note.</p>
     <div v-if="!notebook" class="welcome">
       <h1>RuneKnowledge</h1>
+      <InkSettings :disabled="closePending" />
       <div v-if="notebookError" role="alert">
         <h2>{{ notebookError === 'open' ? 'Could not open this Notebook' : 'Notebook unavailable' }}</h2>
         <p>{{ notebookError === 'open' ? 'Choose a readable folder to try again.' : 'Open the folder again to refresh its notes.' }}</p>

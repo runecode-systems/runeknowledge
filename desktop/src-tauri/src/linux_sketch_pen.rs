@@ -1,5 +1,8 @@
 use std::cell::RefCell;
 
+mod side_buttons;
+use side_buttons::{SideButtons, SideEvent, SideMode};
+
 use gtk::{
     gdk::{self, AxisUse, DeviceToolType, EventType, InputSource, ModifierType},
     glib::{self, Propagation, SignalHandlerId},
@@ -50,10 +53,14 @@ enum PenEvent {
         y: f64,
         pressure: Option<f64>,
     },
+    Side {
+        event: SideEvent,
+    },
     Outside,
     Up,
     Cancel,
     Disarmed,
+    Reset,
 }
 
 #[derive(Serialize)]
@@ -80,6 +87,9 @@ struct Route {
     widget_size: (i32, i32, i32),
     handlers: Vec<SignalHandlerId>,
     contact: Option<Contact>,
+    side: SideButtons,
+    paused: bool,
+    last_proximity_out: u64,
 }
 
 impl Route {
@@ -103,6 +113,7 @@ impl Route {
         if let Some(contact) = &mut self.contact {
             contact.canceled = true;
         }
+        self.side = SideButtons::default();
         if let Some(channel) = self.channel.take() {
             let message = self.next_message(PenEvent::Disarmed);
             defer_channel_close(channel, Some(message));
@@ -121,11 +132,22 @@ impl Route {
             && !contact.canceled
         {
             contact.canceled = true;
+            self.cancel_side();
             self.send(PenEvent::Cancel);
         }
     }
 
-    fn point(view: &WebView, event: &gdk::Event, zoom: f64) -> Option<(f64, f64, Option<f64>)> {
+    fn proximity_out(&mut self) {
+        self.contact = None;
+        self.side.clear_held();
+        // Deliver one terminal event even if the side button was already lifted.
+        if self.channel.is_some() {
+            self.last_proximity_out = self.sequence + 1;
+            self.send(PenEvent::Reset);
+        }
+    }
+
+    fn position(view: &WebView, event: &gdk::Event, zoom: f64) -> Option<(f64, f64)> {
         // As in Wry's synthetic mouse path, coordinates in the WebView's own
         // GDK window are logical pixels. Page zoom alone converts them to CSS px.
         let window = event.window()?;
@@ -134,10 +156,15 @@ impl Route {
         }
         let (x, y) = event.coords()?;
         let (x, y) = (x / zoom, y / zoom);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
+
+    fn point(view: &WebView, event: &gdk::Event, zoom: f64) -> Option<(f64, f64, Option<f64>)> {
+        let (x, y) = Self::position(view, event, zoom)?;
         let pressure = event
             .axis(AxisUse::Pressure)
             .filter(|value| (0.0..=1.0).contains(value));
-        (x.is_finite() && y.is_finite()).then_some((x, y, pressure))
+        Some((x, y, pressure))
     }
 
     fn event(&mut self, view: &WebView, event: &gdk::Event, geometry_current: bool) -> Propagation {
@@ -289,17 +316,30 @@ fn disarm(view: &WebView) {
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ProximityWatch {
+    generation: u64,
+    sequence: u64,
+}
+
 #[tauri::command]
 pub(crate) async fn set_sketch_pen(
     window: WebviewWindow,
     generation: u64,
     bounds: Option<Bounds>,
     channel: Option<JavaScriptChannelId>,
-) -> Result<(), &'static str> {
+    side_mode: Option<SideMode>,
+    watch_proximity: Option<ProximityWatch>,
+) -> Result<bool, &'static str> {
     if window.label() != "main" {
         return Err("invalid_pen_window");
     }
-    if bounds.is_some_and(|bounds| !bounds.valid()) || bounds.is_some() != channel.is_some() {
+    if bounds.is_some_and(|bounds| !bounds.valid())
+        || bounds.is_some() != channel.is_some()
+        || side_mode
+            .as_ref()
+            .is_some_and(|mode| bounds.is_none() || !mode.valid())
+    {
         return Err("invalid_pen_route");
     }
     let channel = channel.map(|id| id.channel_on(window.as_ref().clone()));
@@ -322,10 +362,29 @@ pub(crate) async fn set_sketch_pen(
                 return;
             };
             let (Some(bounds), Some(channel)) = (bounds, channel) else {
-                if let Some(previous) = previous {
-                    retire(&view, previous);
+                let can_watch = watch_proximity.as_ref().is_some_and(|watch| {
+                    previous.as_ref().is_some_and(|route| {
+                        route.channel.is_some()
+                            && route.generation == watch.generation
+                            && route.last_proximity_out <= watch.sequence
+                    })
+                });
+                if let Some(mut previous) = previous {
+                    if can_watch {
+                        // Keep only terminal notifications and any already owned tip lift.
+                        // The side release must follow GTK's normal path.
+                        previous.paused = true;
+                        previous.side = SideButtons::default();
+                        if let Some(contact) = &mut previous.contact {
+                            contact.canceled = true;
+                        }
+                        ROUTE.with_borrow_mut(|(_, slot)| *slot = Some(previous));
+                    } else {
+                        retire(&view, previous);
+                    }
                 }
-                let _ = applied.try_send(());
+                // IPC can deliver the pause reply before the earlier terminal event.
+                let _ = applied.try_send(watch_proximity.is_none() || can_watch);
                 return;
             };
             let zoom = page_zoom(&view);
@@ -338,6 +397,9 @@ pub(crate) async fn set_sketch_pen(
                 widget_size: widget_size(&view),
                 handlers: Vec::new(),
                 contact: None,
+                side: SideButtons::default(),
+                paused: false,
+                last_proximity_out: 0,
             };
             if let Some(mut previous) = previous {
                 // A geometry update cancels ink, but the same physical lift
@@ -352,6 +414,13 @@ pub(crate) async fn set_sketch_pen(
                 route.disconnect(&view);
                 return;
             }
+            view.add_events(gdk::EventMask::PROXIMITY_OUT_MASK);
+            if side_mode.is_some() {
+                view.add_events(
+                    gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK,
+                );
+            }
+            route.side.mode = side_mode;
             route.handlers = vec![
                 view.connect_event(|view, event| {
                     if event.event_type() == EventType::GrabBroken {
@@ -364,12 +433,25 @@ pub(crate) async fn set_sketch_pen(
                         };
                         let geometry_current = page_zoom(view) == current.zoom
                             && widget_size(view) == current.widget_size;
+                        if event.event_type() == EventType::ProximityOut {
+                            current.proximity_out();
+                        }
                         if !geometry_current {
+                            current.cancel_side();
                             current.cancel_contact();
                             // Suppress only an owned contact until the renderer
                             // supplies bounds for the new scale or size.
                         }
-                        let propagation = current.event(view, event, geometry_current);
+                        let side = if geometry_current {
+                            current.side_event(view, event)
+                        } else {
+                            Propagation::Proceed
+                        };
+                        let propagation = if side == Propagation::Stop {
+                            side
+                        } else {
+                            current.event(view, event, geometry_current && !current.paused)
+                        };
                         let retired = if current.channel.is_none() && current.contact.is_none() {
                             slot.take()
                         } else {
@@ -398,9 +480,9 @@ pub(crate) async fn set_sketch_pen(
         .map_err(|_| "pen_webview_unavailable")?;
     if disarming {
         // The palette may overlap the paper only after GTK retires the route.
-        confirmation.recv().await.ok_or("pen_disarm_unconfirmed")?;
+        return confirmation.recv().await.ok_or("pen_disarm_unconfirmed");
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
