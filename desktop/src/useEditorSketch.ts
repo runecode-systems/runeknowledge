@@ -37,6 +37,7 @@ function publicationError(error: unknown) {
     case "inactive_session":
     case "unlisted_path":
       return "The original note is unavailable. Reopen the Notebook and note before adding ink.";
+    case "picker_busy":
     case "sketch_busy":
       return "Ink storage is busy. Wait a moment, then try Add to note again.";
     case "invalid_sketch":
@@ -55,7 +56,7 @@ function publicationError(error: unknown) {
 export function useEditorSketch(
   binding: EditorBinding,
   field: Ref<HTMLTextAreaElement | null>,
-  writable: () => boolean,
+  currentBinding: () => boolean,
   snapshot: () => EditorState,
   apply: (before: EditorState, after: EditorState) => void,
   report: (notice: SketchNotice) => void,
@@ -70,10 +71,11 @@ export function useEditorSketch(
   const publishing = ref(false);
   const stale = ref(false);
   const status = ref("");
+  const writable = binding.writable;
 
   function matches(origin: SketchEdit) {
     const { input, target, before } = origin;
-    if (field.value !== input || !input.isConnected || binding.sketchTarget !== target || !writable()
+    if (field.value !== input || !input.isConnected || !currentBinding() || binding.sketchTarget !== target
       || input.value !== before.text || binding.text !== before.text) return false;
     const { start, end, direction } = snapshot().selection;
     return start === before.selection.start && end === before.selection.end
@@ -86,13 +88,15 @@ export function useEditorSketch(
   }
 
   function checkAnchor() {
-    if (edit.value && !stale.value && !matches(edit.value)) {
+    // A close attempt pauses writes. Keep idle ink, but retire any pending IPC.
+    if (edit.value && !stale.value
+      && (!matches(edit.value) || (!writable() && (publishing.value || !strokes.value)))) {
       stale.value = true;
       if (!publishing.value && status.value !== uncertain) status.value = "";
     }
   }
 
-  watch(() => [binding.sketchTarget, binding.text, writable(), binding.history.undo, binding.history.redo],
+  watch(() => [currentBinding(), binding.sketchTarget, binding.text, writable(), binding.history.undo, binding.history.redo],
     checkAnchor, { flush: "sync" });
 
   function close() {
@@ -110,7 +114,7 @@ export function useEditorSketch(
   async function open(selected?: InkReference, trigger?: HTMLElement, placement?: InkPlacement) {
     const input = field.value;
     const target = binding.sketchTarget;
-    if (edit.value || !input || !target || !writable() || input.value !== binding.text) return;
+    if (edit.value || !input || !target || !currentBinding() || !writable() || input.value !== binding.text) return;
     status.value = "";
     let reference: InkReference | undefined;
     if (placement) {
@@ -154,7 +158,7 @@ export function useEditorSketch(
     status.value = reference && !cached ? "Opening ink…" : "";
     await nextTick();
     if (edit.value !== origin) return;
-    if (stale.value || !matches(origin) || input.ownerDocument.activeElement !== active) {
+    if (stale.value || !writable() || !matches(origin) || input.ownerDocument.activeElement !== active) {
       close();
       return;
     }
@@ -163,12 +167,12 @@ export function useEditorSketch(
 
     try {
       const result = await readInk(target, reference.asset,
-        () => edit.value === origin && !stale.value && matches(origin));
-      if (edit.value !== origin || stale.value || !matches(origin)) return;
+        () => edit.value === origin && !stale.value && writable() && matches(origin));
+      if (edit.value !== origin || stale.value || !writable() || !matches(origin)) return;
       strokes.value = result;
       status.value = "";
     } catch (error) {
-      if (edit.value === origin) {
+      if (edit.value === origin && !stale.value && writable() && matches(origin)) {
         status.value = error === "sketch_not_linked"
           ? "Save the note before reopening this ink."
           : "Could not open this ink for the current note revision.";
@@ -178,7 +182,7 @@ export function useEditorSketch(
 
   function cancel() {
     const origin = edit.value;
-    if (origin && !stale.value && matches(origin) && focused(origin)) {
+    if (origin && !stale.value && writable() && matches(origin) && focused(origin)) {
       origin.trigger.focus({ preventScroll: true });
     }
     close();
@@ -188,15 +192,11 @@ export function useEditorSketch(
     if (publishing.value) stale.value = true;
   }
 
-  function leavePanel(event: FocusEvent) {
-    if (!panel.value?.contains(event.relatedTarget as Node | null)) losePublicationFocus();
-  }
-
   async function publish(ink: readonly Stroke[]) {
     const origin = edit.value;
     if (!origin || !strokes.value || publishing.value) return;
     checkAnchor();
-    if (stale.value || !validInkTitle(title.value)) return;
+    if (stale.value || !writable() || !validInkTitle(title.value)) return;
     if (!focused(origin)) {
       if (status.value !== uncertain) {
         status.value = "Focus the ink window, then choose Add to note again.";
@@ -220,18 +220,20 @@ export function useEditorSketch(
       reference = sketchReference(asset, submittedTitle, origin.attachedText);
     } catch (error) {
       await nextTick();
+      const message = publicationError(error);
       if (edit.value === origin) {
-        stale.value ||= !matches(origin) || !focused(origin);
+        stale.value ||= !writable() || !matches(origin) || !focused(origin);
         publishing.value = false;
-        const message = publicationError(error);
         status.value = !stale.value || message === uncertain ? message : "";
+      } else if (message === uncertain) {
+        report({ path: origin.target.path, message });
       }
       return;
     }
 
     // Flush pending pane changes before checking the actual rendered textarea and focus.
     await nextTick();
-    if (edit.value !== origin || stale.value || !matches(origin) || !focused(origin)) {
+    if (edit.value !== origin || stale.value || !writable() || !matches(origin) || !focused(origin)) {
       report({ path: origin.target.path, reference });
       if (edit.value === origin) {
         publishing.value = false;
@@ -256,5 +258,5 @@ export function useEditorSketch(
     });
   }
 
-  return { edit, strokes, panel, setPanel, toggle, title, local, publishing, stale, status, open, cancel, publish, checkAnchor, leavePanel };
+  return { edit, strokes, panel, setPanel, toggle, title, local, publishing, stale, status, open, cancel, publish, checkAnchor, losePublicationFocus };
 }

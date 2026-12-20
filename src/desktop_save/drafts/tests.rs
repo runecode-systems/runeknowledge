@@ -44,6 +44,20 @@ fn restart_recovers_exact_bytes_and_changed_original_for_comparison() {
         0o600
     );
 
+    fs::write(root.join(PATH), "changed but editable\n").unwrap();
+    let changed = source(root, PATH);
+    assert!(changed.is_editable());
+    assert!(matches!(
+        store.checkpoint(&changed, &token, "overwrite"),
+        Err(Error::Stale)
+    ));
+    let preserved = store.inspect(&changed).unwrap();
+    assert_eq!(preserved.token, token);
+    let draft = preserved.draft.unwrap();
+    assert_eq!(draft.original, ORIGINAL);
+    assert_eq!(draft.source, DRAFT);
+    assert!(!draft.matches_base);
+
     fs::write(root.join(PATH), "changed\r\nand mixed\n").unwrap();
     let changed = source(root, PATH);
     assert!(!changed.is_editable());
@@ -99,6 +113,60 @@ fn stale_writer_and_cleanup_cannot_overwrite_or_revive_entries() {
     other
         .checkpoint(&different, &independent, "independent")
         .unwrap();
+}
+
+#[test]
+fn close_pins_exact_checkpoint_against_another_stores_discard() {
+    let (fixture, directory) = setup();
+    let snapshot = source(&fixture.root, PATH);
+    let store = DraftStore::new(directory.clone());
+    let other = DraftStore::new(directory);
+    let empty = store.inspect(&snapshot).unwrap();
+    let first = store.checkpoint(&snapshot, &empty.token, DRAFT).unwrap();
+    let absent = other.discard(&snapshot, &first).unwrap();
+    assert!(matches!(
+        store.lock_checkpoint(&snapshot, &first, DRAFT),
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        store.lock_checkpoint(&snapshot, &absent, DRAFT),
+        Err(Error::Stale)
+    ));
+
+    let latest = other.checkpoint(&snapshot, &absent, DRAFT).unwrap();
+    assert!(matches!(
+        store.lock_checkpoint(&snapshot, &first, DRAFT),
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        store.lock_checkpoint(&snapshot, &latest, ORIGINAL),
+        Err(Error::Stale)
+    ));
+    let pinned = store.lock_checkpoint(&snapshot, &latest, DRAFT).unwrap();
+    let also_pinned = other.lock_checkpoint(&snapshot, &latest, DRAFT).unwrap();
+    assert!(matches!(
+        other.discard(&snapshot, &latest),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        other.checkpoint(&snapshot, &latest, "replacement"),
+        Err(Error::Busy)
+    ));
+    drop(pinned);
+    assert!(matches!(
+        other.discard(&snapshot, &latest),
+        Err(Error::Busy)
+    ));
+    drop(also_pinned);
+    assert_eq!(
+        other.inspect(&snapshot).unwrap().draft.unwrap().source,
+        DRAFT
+    );
+    other.discard(&snapshot, &latest).unwrap();
+    assert_eq!(
+        fs::read(fixture.root.join(PATH)).unwrap(),
+        ORIGINAL.as_bytes()
+    );
 }
 
 #[test]

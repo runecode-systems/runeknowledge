@@ -32,6 +32,16 @@ main {
 
 main.has-notebook { overflow: hidden; }
 
+/* Keep the native close recovery action above even an expanded Ink panel. */
+.close-recovery {
+  position: relative;
+  z-index: 40;
+  margin: 0;
+  padding: .65rem 1rem;
+  background: var(--surface-canvas);
+  border-bottom: 1px solid var(--border);
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;

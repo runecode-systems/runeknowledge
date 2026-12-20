@@ -69,11 +69,11 @@ const menuHistory = computed(() => {
     redo: writable ? binding.history.redo.at(-1) : undefined,
   };
 });
-defineExpose({ field, menuHistory, moveMenuHistory, addInkAt, saveDraft });
+defineExpose({ field, menuHistory, moveMenuHistory, addInkAt, saveDraft, interruptSketch, containsInkFocus });
 
 const notebookLabel = props.notebookLabel;
 const sketch = useEditorSketch(binding, field,
-  () => binding === props.binding && binding.writable() && !binding.composing && !props.draft.result,
+  () => binding === props.binding,
   snapshot, (before, after) => {
     breakInputRun();
     record(before, after);
@@ -88,7 +88,7 @@ const sketch = useEditorSketch(binding, field,
   }, notice => props.reportSketch(notice, notebookLabel));
 const commandsUnavailable = computed(() => !sourceIsRaw.value || !!insert.value || !!sketch.edit.value);
 const commandsBlocked = computed(() => editingBlocked.value || commandsUnavailable.value);
-const saveBlocked = computed(() => blocked.value || !!props.draft.result || !!sketch.edit.value || !!insert.value);
+const saveBlocked = computed(() => editingBlocked.value || !!props.draft.result || !!sketch.edit.value || !!insert.value);
 watch(commandsUnavailable, unavailable => {
   if (unavailable) {
     open.value = false;
@@ -163,6 +163,21 @@ watch(() => [binding.sketchTarget, binding.text, binding.history.undo, binding.h
 function editInk(reference: InkReference, event: MouseEvent) {
   if (editingBlocked.value || insert.value) return;
   void sketch.open(reference, event.currentTarget as HTMLElement);
+}
+
+function interruptSketch() {
+  // End the gesture while keeping the native route available for a fresh contact.
+  sketchPad.value?.interrupt();
+}
+
+function containsInkFocus(target: Node | null) {
+  return sketchPanel.value?.contains(target) ?? false;
+}
+
+function leaveSketchPanel(event: FocusEvent) {
+  if (containsInkFocus(event.relatedTarget as Node | null)) return;
+  interruptSketch();
+  sketch.losePublicationFocus();
 }
 
 function keepSketchFocus(event: MouseEvent) {
@@ -562,14 +577,14 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
     </div>
     <FloatingPanel v-if="sketch.edit.value" :id="id + '-sketch'" :host="inkHost" :set-element="sketch.setPanel"
       :anchor="sketch.edit.value.anchor" :title="sketch.edit.value.reference?.title ?? 'Ink editor'"
-      @focusin.stop="activateInk" @focusout="sketch.leavePanel" @keydown="sketchKey" @mousedown="keepSketchFocus"
+      @focusin.stop="activateInk" @focusout="leaveSketchPanel" @keydown="sketchKey" @mousedown="keepSketchFocus"
       @close="sketch.cancel" @geometry-start="sketchPad?.interrupt()">
       <label v-if="sketch.strokes.value" class="ink-title">Title
         <input :value="sketch.title.value" @input="sketch.title.value = ($event.target as HTMLInputElement).value" maxlength="120" :disabled="sketch.publishing.value || sketch.stale.value"
           :aria-invalid="!validInkTitle(sketch.title.value)" />
       </label>
       <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
-        :panel="sketchPanel" :blocked="blocked || sketch.stale.value || sketch.publishing.value"
+        :panel="sketchPanel" :blocked="editingBlocked || sketch.stale.value || sketch.publishing.value"
         :cannot-publish="!validInkTitle(sketch.title.value)"
         :note-status="inkNotice" @publish="sketch.publish" />
       <div v-else class="sketch-status" role="status" aria-label="Ink note status" :title="inkNotice" tabindex="0">

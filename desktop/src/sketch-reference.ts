@@ -6,10 +6,7 @@ export interface SketchTarget {
   revision: string;
 }
 
-export interface SketchNotice {
-  path: string;
-  reference: string;
-}
+export type SketchNotice = { path: string } & ({ reference: string } | { message: string });
 
 export interface InkReference {
   from: number;

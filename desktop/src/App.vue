@@ -27,9 +27,10 @@ const inkHost = ref<HTMLElement | null>(null);
 function noteInkTarget(note: Note): SketchTarget | undefined {
   if (note.revision) return { session: note.session, path: note.path, revision: note.revision };
 }
-const sketchNotices = ref<(SketchNotice & { notebookLabel: string })[]>([]);
+const sketchNotices = ref<(SketchNotice & { id: number; notebookLabel: string })[]>([]);
+let nextSketchNoticeId = 0;
 function reportSketch(notice: SketchNotice, notebookLabel: string) {
-  sketchNotices.value.push({ ...notice, notebookLabel });
+  sketchNotices.value.push({ ...notice, id: nextSketchNoticeId++, notebookLabel });
 }
 
 const besideReading = ref(false);
@@ -98,7 +99,8 @@ const reader = ref<HTMLElement | null>(null);
 const folderPath = ref<string | null>(null);
 const newNoteButton = ref<HTMLButtonElement | null>(null);
 const newNoteOpen = ref(false);
-const newNoteUnavailable = computed(() => choosing.value || composing.value || invalidated.value
+const creationUncertain = ref(false);
+const newNoteUnavailable = computed(() => choosing.value || composing.value || invalidated.value || creationUncertain.value
   || props.closeGuardUnavailable || notebook.value?.diagnosticCount !== 0);
 const folders = computed(() => notebookFolders(notebook.value?.paths ?? []));
 const splitUnavailable = computed(() => choosing.value || composing.value || invalidated.value
@@ -136,7 +138,7 @@ const invalidated = ref(false);
 const {
   documentFor, findDocument, removeDocument, resetDocuments, invalidateDocuments,
   activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
-  closeBlocked, closeHint, protectClose, editorFormat, besideFormat, noteSwitchHint,
+  closeBlocked, closePending, closeError, canCancelClose, cancelClose, closeHint, protectClose, requestClose, editorFormat, besideFormat, noteSwitchHint,
   startEdit, primaryBinding, besideBinding, draftSource, isDirty, source, dirty,
   restoreDraft, discardRecovery, checkpointStatus,
 } = useNotebookDocuments(selectedPath, besidePath, {
@@ -145,10 +147,17 @@ const {
   focusAfterEdit,
   reopenAfterDiscard,
 });
-defineExpose({ protectClose });
+defineExpose({ protectClose, requestClose });
 
 const primaryEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
 const besideEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
+
+function leavePane(event: FocusEvent, editor: InstanceType<typeof DraftEditor> | null) {
+  const pane = event.currentTarget as HTMLElement;
+  const next = event.relatedTarget as Node | null;
+  if (!pane.contains(next) && !editor?.containsInkFocus(next)) editor?.interruptSketch();
+}
+
 const menuReady = ref(false);
 let menuDisposed = false;
 let unlistenMenu: UnlistenFn | undefined;
@@ -290,7 +299,7 @@ function focusAfterEdit(doc: EditorDocument) {
 function reopenAfterDiscard(doc: EditorDocument, path: string) {
   if (doc === besideDocument.value) {
     void openBeside(path);
-  } else {
+  } else if (doc === activeDocument.value) {
     clearNote();
     const request = readRequest;
     void nextTick(() => {
@@ -307,7 +316,7 @@ onMounted(() => {
     void listen<{ generation: number; redo: boolean }>("markdown-history-menu", ({ payload }) => {
       const { generation, redo } = payload;
       const target = menuTarget.value;
-      if (!menuReady.value || generation !== menuGeneration || generation === deliveredGeneration
+      if (closePending.value || !menuReady.value || generation !== menuGeneration || generation === deliveredGeneration
         || !target?.history[redo ? "redo" : "undo"]) return;
       deliveredGeneration = generation;
       target.editor?.moveMenuHistory(redo);
@@ -391,10 +400,13 @@ function openNewNote() {
   newNoteOpen.value = true;
 }
 
-async function closeNewNote() {
+async function closeNewNote(uncertain = false) {
   newNoteOpen.value = false;
+  if (uncertain) {
+    creationUncertain.value = true;
+  }
   await nextTick();
-  newNoteButton.value?.focus();
+  (uncertain ? openButton.value : newNoteButton.value)?.focus();
 }
 
 async function acceptNewNote(reply: Note & { paths: string[] }) {
@@ -542,6 +554,7 @@ async function choose() {
     notebook.value = selection;
     readOrder = 0;
     notebookError.value = null;
+    creationUncertain.value = false;
     opened = true;
   } catch (error) {
     if (request !== chooseRequest) return;
@@ -650,7 +663,10 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
 </script>
 
 <template>
-  <header v-if="notebook" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
+  <p v-if="closeError" class="close-recovery" role="status">{{ closeError }}
+    <button v-if="canCancelClose" class="control" type="button" @click="cancelClose">Retry close cancellation</button>
+  </p>
+  <header v-if="notebook" :inert="closePending" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
     <h1>RuneKnowledge</h1>
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
     <button ref="newNoteButton" class="control" type="button" :disabled="newNoteUnavailable"
@@ -658,16 +674,20 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || hasDrafts" :disabled="hasDrafts" @click="choose">Open Notebook</button>
   </header>
-  <section v-if="sketchNotices.length" class="sketch-notices" aria-label="Unattached ink references"
+  <section v-if="sketchNotices.length" :inert="closePending" class="sketch-notices" aria-label="Ink publication notices"
     @focusin="focusedPane = null">
-    <div v-for="(notice, index) in sketchNotices" :key="notice.reference + index">
-      <p role="status">Ink added to disk for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
-      <input type="text" readonly :value="notice.reference" :aria-label="'Ink reference for ' + notice.path"
-        @focus="($event.target as HTMLInputElement).select()" />
+    <div v-for="(notice, index) in sketchNotices" :key="notice.id">
+      <template v-if="'reference' in notice">
+        <p role="status">Ink added to disk for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
+        <input type="text" readonly :value="notice.reference" :aria-label="'Ink reference for ' + notice.path"
+          @focus="($event.target as HTMLInputElement).select()" />
+      </template>
+      <p v-else role="status">{{ notice.path }} in {{ notice.notebookLabel }}. {{ notice.message }}</p>
       <button class="control" type="button" @click="sketchNotices.splice(index, 1)">Dismiss</button>
     </div>
   </section>
-  <main @focusin="focusedPane = null" :class="{ 'has-notebook': notebook, 'keyboard-focus': keyboardFocus }">
+  <main :inert="closePending" @focusin="focusedPane = null" :class="{ 'has-notebook': notebook, 'keyboard-focus': keyboardFocus }">
+    <p v-if="creationUncertain" role="alert">Note creation could not be confirmed. Reopen the Notebook and check the destination before creating another note.</p>
     <div v-if="!notebook" class="welcome">
       <h1>RuneKnowledge</h1>
       <div v-if="notebookError" role="alert">
@@ -709,7 +729,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </form>
           <div :class="{ 'note-split': besidePath !== null }">
           <div class="active-note" :role="besidePath !== null && selectedPath !== null ? 'region' : undefined"
-            :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'">
+            :aria-label="besidePath !== null ? selectedPath ?? undefined : undefined" @focusin.stop="focusedPane = 'primary'"
+            @focusout="leavePane($event, primaryEditor)">
           <NotebookSearch ref="searchView" :state="searchState" :navigation-blocked="navigationBlocked" />
           <template v-if="!resultsVisible">
             <NoteHeading v-if="selectedPath !== null" :path="selectedPath" :notebook-label="notebook.label">
@@ -770,7 +791,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           </template>
           </div>
           <section v-if="besidePath !== null" :key="besidePath" ref="besidePane"
-            class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'">
+            class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'"
+            @focusout="leavePane($event, besideEditor)">
             <NoteHeading :path="besidePath" :notebook-label="notebook.label" />
             <div class="modes">
               <button type="button" class="control" :disabled="besideDocument?.composing" @click="closeSplit()">Close split</button>
@@ -805,5 +827,5 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <div ref="inkHost" class="ink-host" />
   </main>
   <NewNoteDialog v-if="newNoteOpen && notebook" :session="notebook.session" :folder="folderPath ?? ''"
-    :next-order="nextReadOrder" @close="closeNewNote" @created="acceptNewNote" />
+    :next-order="nextReadOrder" :inert="closePending" @close="closeNewNote" @created="acceptNewNote" />
 </template>
