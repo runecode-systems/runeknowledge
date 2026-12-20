@@ -6,10 +6,7 @@ export interface SketchTarget {
   revision: string;
 }
 
-export interface SketchNotice {
-  path: string;
-  reference: string;
-}
+export type SketchNotice = { path: string } & ({ reference: string } | { message: string });
 
 const assetName = "rkn-sketch-[0-9a-f]{32}\\.svg";
 const assetPattern = new RegExp(`^${assetName}$`, "u");

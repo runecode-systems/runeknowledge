@@ -129,11 +129,57 @@ test("uncertain publication keeps the listing untouched and blocks repeat submit
   submit(ui, "New");
   take(ui, "create_new_note").reject("creation_uncertain");
   await settle();
+  take(ui, "cancel_new_note").resolve();
   assert.match(renderedText(dialog), /Creation could not be confirmed/);
   submit(ui, "New");
   assert.equal(ui.calls.length, 0);
   await ui.button("Cancel").props.onClick();
   await settle();
-  assert.ok(ui.focused === ui.button("New Note"));
+  assert.equal(ui.button("New Note").props.disabled, true);
+  assert.ok(ui.focused === ui.button("Open Notebook"));
   assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
 });
+
+for (const stage of ["prepare", "create"]) {
+  for (const timeout of [false, true]) {
+    test(`${stage} can be dismissed ${timeout ? "after" : "before"} acknowledgement timeout`, async t => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const ui = mount();
+      t.after(() => ui.unmount());
+      const pick = ui.button("Open Notebook").props.onClick();
+      take(ui, "choose_notebook").resolve(selection("1"));
+      await pick;
+      let pending;
+      if (stage === "prepare") {
+        ui.button("New Note").props.onClick();
+        await nextTick();
+        pending = take(ui, "prepare_new_note");
+      } else {
+        await prepare(ui, "", "/Fictional Notebook");
+        submit(ui, "Late");
+        pending = take(ui, "create_new_note");
+      }
+      if (timeout) {
+        t.mock.timers.tick(10_000);
+        await settle();
+        const alert = ui.nodes().find(node => node.props.role === "alert");
+        assert.match(alert.text, /could not (be confirmed|confirm the destination)/i);
+        submit(ui, "Late");
+      }
+      ui.button("Cancel").props.onClick();
+      await nextTick();
+      assert.equal(ui.nodes().some(node => node.tag === "dialog"), false);
+      if (stage === "prepare") {
+        pending.resolve({ token: "7", destination: "/Fictional Notebook" });
+      } else {
+        pending.resolve({ session: "1", path: "Late.md", content: "", revision: "late", paths: ["Late.md"] });
+      }
+      await settle();
+      assert.deepEqual(take(ui, "cancel_new_note").args, { session: "1", token: "7" });
+      assert.equal(ui.calls.length, 0);
+      assert.equal(ui.button("New Note").props.disabled, stage === "create");
+      assert.equal(ui.nodes().some(node => node.tag === "textarea"), false);
+      assert.ok(!ui.nodes().some(node => node.tag === "button" && node.text === "Late.md"));
+    });
+  }
+}

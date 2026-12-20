@@ -14,12 +14,13 @@
     "allow-cancel-new-note",
     "allow-create-new-note",
     "allow-update-draft",
+    "allow-close-with-drafts",
+    "allow-cancel-draft-close",
     "allow-publish-sketch",
     "allow-read-sketch",
     "allow-set-markdown-history-menu",
     "allow-set-sketch-pen",
     "core:event:allow-listen",
-    "core:event:allow-unlisten",
-    "core:window:allow-destroy"
+    "core:event:allow-unlisten"
   ]
 }

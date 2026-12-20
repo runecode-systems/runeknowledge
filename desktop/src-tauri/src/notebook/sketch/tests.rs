@@ -9,6 +9,26 @@ const SVG: &str = concat!(
 );
 
 #[test]
+fn saved_reference_requires_the_exact_link_with_even_escape_parity() {
+    let asset = "rkn-sketch-0123456789abcdef0123456789abcdef.svg";
+    let link = format!("![Sketch]({asset})");
+    for (source, expected) in [
+        (link.clone(), true),
+        (format!("before {link} after"), true),
+        (format!(r"\\{link}"), true),
+        (format!(r"\{link}"), false),
+        (format!(r"\\\{link}"), false),
+        (format!(r"\{link} and {link}"), true),
+        (format!("![Sketch](./{asset})"), false),
+        (format!("![Sketch]({asset} \"title\")"), false),
+        (format!("![Sketch]({asset}.svg)"), false),
+        (format!("![Other]({asset})"), false),
+    ] {
+        assert_eq!(has_saved_reference(&source, asset), expected, "{source}");
+    }
+}
+
+#[test]
 fn sketch_io_requires_a_current_revision_and_an_exact_saved_link_for_readback() {
     let scratch = Scratch::new();
     let path = "Sample.md";

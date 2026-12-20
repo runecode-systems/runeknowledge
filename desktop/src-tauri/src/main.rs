@@ -244,6 +244,8 @@ fn main() {
             cancel_new_note,
             create_new_note,
             draft_commands::update_draft,
+            draft_commands::close_with_drafts,
+            draft_commands::cancel_draft_close,
             sketch_commands::publish_sketch,
             sketch_commands::read_sketch,
             #[cfg(target_os = "linux")]
@@ -251,6 +253,13 @@ fn main() {
             #[cfg(target_os = "macos")]
             macos_history_menu::set_markdown_history_menu
         ])
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                draft_commands::CLOSE_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+            }
+        })
         .setup(|app| {
             #[cfg(target_os = "macos")]
             if let Err(error) = macos_history_menu::install(app.handle()) {

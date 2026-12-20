@@ -1,17 +1,36 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Note } from "./notebook";
 
 const props = defineProps<{ session: string; folder: string; nextOrder: () => number }>();
-const emit = defineEmits<{ close: []; created: [Note & { paths: string[] }] }>();
+const emit = defineEmits<{ close: [uncertain: boolean]; created: [Note & { paths: string[] }] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const field = ref<HTMLInputElement | null>(null);
 const cancelButton = ref<HTMLButtonElement | null>(null);
 const prepared = ref<{ token: string; destination: string } | null>(null);
 const destination = ref("");
 const name = ref("");
-const pending = ref(true);
+const phase = ref<"preparing" | "ready" | "creating" | "closing">("preparing");
+const uncertain = ref(false);
+let finished = false;
+onUnmounted(() => { finished = true; });
+
+async function bounded<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([request, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject("acknowledgement_timeout"), 10_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function cancelIntent(session: string, token: string) {
+  // This token is never reused. A future prepare replaces an unused intent.
+  void invoke("cancel_new_note", { session, token }).catch(() => {});
+}
 const error = ref("");
 
 function describe(reason: unknown) {
@@ -32,54 +51,71 @@ function describe(reason: unknown) {
 onMounted(async () => {
   dialog.value?.showModal();
   cancelButton.value?.focus();
+  const session = props.session;
+  const request = invoke<{ token: string; destination: string }>("prepare_new_note", {
+    session, folder: props.folder,
+  });
   try {
-    const intent = await invoke<{ token: string; destination: string }>("prepare_new_note", {
-      session: props.session, folder: props.folder,
-    });
+    const intent = await bounded(request);
+    if (finished) {
+      void cancelIntent(session, intent.token);
+      return;
+    }
     prepared.value = intent;
     destination.value = intent.destination;
   } catch (reason) {
-    error.value = describe(reason);
-  } finally {
-    pending.value = false;
+    if (reason === "acknowledgement_timeout") {
+      void request.then(intent => cancelIntent(session, intent.token), () => {});
+      if (!finished) error.value = "Could not confirm the destination. Close this form and try again.";
+    } else if (!finished) {
+      uncertain.value = reason === "creation_uncertain";
+      error.value = describe(reason);
+    }
   }
+  if (finished) return;
+  phase.value = "ready";
   await nextTick();
   if (prepared.value) field.value?.focus();
 });
 
-async function cancel() {
-  if (pending.value) return;
-  pending.value = true;
-  try {
-    if (prepared.value) {
-      await invoke("cancel_new_note", { session: props.session, token: prepared.value.token });
-    }
-  } catch {
-    // A future prepare replaces any intent whose cancellation could not be delivered.
-  } finally {
-    dialog.value?.close();
-    emit("close");
-  }
+function cancel() {
+  if (finished) return;
+  const creating = phase.value === "creating";
+  finished = true;
+  phase.value = "closing";
+  if (prepared.value) cancelIntent(props.session, prepared.value.token);
+  dialog.value?.close();
+  emit("close", creating || uncertain.value);
 }
 
 async function create() {
   const intent = prepared.value;
-  if (pending.value || !intent || !name.value) return;
-  pending.value = true;
+  if (finished || phase.value !== "ready" || !intent || !name.value) return;
+  phase.value = "creating";
   error.value = "";
   try {
-    const reply = await invoke<Note & { paths: string[] }>("create_new_note", {
+    const reply = await bounded(invoke<Note & { paths: string[] }>("create_new_note", {
       session: props.session, token: intent.token, name: name.value, order: props.nextOrder(),
-    });
+    }));
+    if (finished) return;
+    if (reply.session !== props.session || !reply.paths.includes(reply.path)) throw "creation_uncertain";
+    finished = true;
     dialog.value?.close();
     emit("created", reply);
     return;
   } catch (reason) {
-    error.value = describe(reason);
-    if (reason !== "invalid_name" && reason !== "picker_busy") prepared.value = null;
-  } finally {
-    pending.value = false;
+    if (finished) return;
+    // Only explicit native prepublication outcomes establish that nothing was created.
+    uncertain.value = !["invalid_name", "picker_busy", "folder_busy", "name_exists",
+      "folder_changed", "notebook_changed", "inactive_session", "incomplete_scope",
+      "cannot_create", "expired_intent"].some(code => reason === code);
+    error.value = describe(uncertain.value ? "creation_uncertain" : reason);
+    if (reason !== "invalid_name" && reason !== "picker_busy") {
+      prepared.value = null;
+      if (uncertain.value) cancelIntent(props.session, intent.token);
+    }
   }
+  phase.value = "ready";
   await nextTick();
   if (prepared.value) field.value?.focus();
   else cancelButton.value?.focus();
@@ -90,17 +126,17 @@ async function create() {
   <dialog ref="dialog" class="new-note-dialog" aria-labelledby="new-note-title" @cancel.prevent="cancel">
     <h2 id="new-note-title">New Note</h2>
     <p v-if="destination">Destination <bdi class="new-note-path">{{ destination }}</bdi></p>
-    <p v-else-if="pending" role="status">Checking destination…</p>
+    <p v-else-if="phase === 'preparing'" role="status">Checking destination…</p>
     <form @submit.prevent="create">
       <label for="new-note-name">Note name</label>
       <input id="new-note-name" ref="field" :value="name" @input="name = ($event.target as HTMLInputElement).value"
-        :disabled="!prepared || pending" aria-describedby="new-note-name-help"
+        :disabled="!prepared || phase !== 'ready'" aria-describedby="new-note-name-help"
         autocomplete="off" required maxlength="255" />
       <p id="new-note-name-help" class="muted">The note will be saved as a .md file.</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <div class="new-note-actions">
-        <button type="button" class="control" ref="cancelButton" :aria-disabled="pending" @click="cancel">Cancel</button>
-        <button type="submit" class="primary" :disabled="!prepared || pending || !name">Create</button>
+        <button type="button" class="control" ref="cancelButton" :aria-disabled="phase === 'closing'" @click="cancel">Cancel</button>
+        <button type="submit" class="primary" :disabled="!prepared || phase !== 'ready' || !name">Create</button>
       </div>
     </form>
   </dialog>

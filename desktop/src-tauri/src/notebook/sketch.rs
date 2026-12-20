@@ -24,7 +24,7 @@ impl<F: NotebookFs> Browser<F> {
             if !runeknowledge::is_sketch_asset_name(asset) {
                 return Err("invalid_sketch");
             }
-            if !note.source().contains(&format!("![Sketch]({asset})")) {
+            if !has_saved_reference(note.source(), asset) {
                 return Err("sketch_not_linked");
             }
             note.read_sketch(asset).map_err(sketch_error)
@@ -67,6 +67,18 @@ impl<F: NotebookFs> Browser<F> {
             .ok_or("stale_sketch_snapshot")?;
         action(&snapshot.source)
     }
+}
+
+fn has_saved_reference(source: &str, asset: &str) -> bool {
+    let reference = format!("![Sketch]({asset})");
+    source.match_indices(&reference).any(|(start, _)| {
+        let escapes = source.as_bytes()[..start]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count();
+        escapes % 2 == 0
+    })
 }
 
 fn sketch_error(error: runeknowledge::Error) -> &'static str {

@@ -40,11 +40,11 @@ const menuHistory = computed(() => {
     redo: writable ? binding.history.redo.at(-1) : undefined,
   };
 });
-defineExpose({ field, menuHistory, moveMenuHistory });
+defineExpose({ field, menuHistory, moveMenuHistory, interruptSketch });
 
 const notebookLabel = props.notebookLabel;
 const sketch = useEditorSketch(binding, field,
-  () => binding === props.binding && binding.writable() && !binding.composing && !props.draft.result,
+  () => binding === props.binding,
   snapshot, (before, after) => {
     breakInputRun();
     record(before, after);
@@ -53,6 +53,17 @@ const sketch = useEditorSketch(binding, field,
 const { panel: sketchPanel, toggle: sketchToggle } = sketch;
 const sketchPad = ref<InstanceType<typeof SketchPad> | null>(null);
 const activateSketchPen = useSketchPenOwner(sketchPanel);
+
+function interruptSketch() {
+  // End the gesture while keeping the native route available for a fresh contact.
+  sketchPad.value?.interrupt();
+}
+
+function leaveSketchPanel(event: FocusEvent) {
+  if (sketchPanel.value?.contains(event.relatedTarget as Node | null)) return;
+  interruptSketch();
+  sketch.losePublicationFocus();
+}
 
 function keepSketchFocus(event: MouseEvent) {
   const target = event.target as HTMLElement;
@@ -435,9 +446,9 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
     </div>
     <section v-if="sketch.edit.value" :id="id + '-sketch'" ref="sketchPanel" class="sketch-panel"
       tabindex="-1" aria-label="Sketch editor" @focusin="activateSketchPen"
-      @focusout="sketch.leavePanel" @keydown="sketchKey" @mousedown="keepSketchFocus">
+      @focusout="leaveSketchPanel" @keydown="sketchKey" @mousedown="keepSketchFocus">
       <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
-        :panel="sketchPanel" :blocked="blocked || sketch.stale.value || sketch.publishing.value"
+        :panel="sketchPanel" :blocked="commandsBlocked || sketch.stale.value || sketch.publishing.value"
         @publish="sketch.publish">
         <button class="control" type="button" @click="sketch.cancel">
           {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}

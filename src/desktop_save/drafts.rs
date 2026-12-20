@@ -52,7 +52,7 @@ impl DraftStore {
     }
 
     pub fn inspect(&self, note: &EditableSource) -> Result<DraftVersion, Error> {
-        self.access(note, false, |_, db, key, generation| {
+        self.access(note, |_, db, key, generation| {
             let entry = db.find(&key).map(|index| &db.entries[index]);
             Ok(DraftVersion {
                 token: db.token(&key, entry),
@@ -75,7 +75,7 @@ impl DraftStore {
         if !note.is_editable() || note.source().len().saturating_add(source.len()) > MAX_ENTRY {
             return Err(Error::Invalid("draft entry is too large or uneditable"));
         }
-        self.access(note, true, |directory, db, key, generation| {
+        self.access(note, |directory, db, key, generation| {
             let index = db.expect(&key, expected)?;
             let sequence = db.advance()?;
             let entry = Entry {
@@ -101,7 +101,7 @@ impl DraftStore {
     }
 
     pub fn discard(&self, note: &EditableSource, expected: &str) -> Result<String, Error> {
-        self.access(note, true, |directory, db, key, _| {
+        self.access(note, |directory, db, key, _| {
             if let Some(index) = db.expect(&key, expected)? {
                 db.entries.swap_remove(index);
             }
@@ -118,24 +118,52 @@ impl DraftStore {
         })
     }
 
+    /// Validate an exact recovery copy and pin it against concurrent store
+    /// mutations for as long as the returned directory descriptor is held.
+    #[doc(hidden)]
+    pub fn lock_checkpoint(
+        &self,
+        note: &EditableSource,
+        token: &str,
+        source: &str,
+    ) -> Result<File, Error> {
+        let directory = self.directory_for(note)?;
+        match directory.try_lock_shared() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) => return Err(Error::Busy),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+        let (key, _) = identity(note)?;
+        let db = Database::read(&directory)?;
+        let entry = db.expect(&key, token)?.map(|index| &db.entries[index]);
+        if !entry.is_some_and(|entry| entry.source == source) {
+            return Err(Error::Stale);
+        }
+        // A visible rename may have come from a writer whose sync failed.
+        private_file(&directory, DATABASE)?.sync_all()?;
+        directory.sync_all()?;
+        note.binding.check()?;
+        Ok(directory)
+    }
+
+    fn directory_for(&self, note: &EditableSource) -> Result<File, Error> {
+        note.binding.check()?;
+        Ok(private_directory(
+            &self.directory,
+            &note.binding.root.directory.metadata()?,
+        )?)
+    }
+
     fn access<T>(
         &self,
         note: &EditableSource,
-        write: bool,
         action: impl FnOnce(&File, &mut Database, Vec<u8>, Vec<u8>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        note.binding.check()?;
+        let directory = self.directory_for(note)?;
+        // Mutations must fail while shutdown pins a checkpoint. Waiting here
+        // could let a secondary window discard it as soon as the owner exits.
+        let _lock = DirectoryLock::acquire(&directory)?;
         let (key, generation) = identity(note)?;
-        let directory =
-            private_directory(&self.directory, &note.binding.root.directory.metadata()?)?;
-        // The directory inode stays in place across database replacements.
-        let _lock = if write {
-            directory.lock()?;
-            DirectoryLock(&directory)
-        } else {
-            // Opening a note remains useful while another window checkpoints.
-            DirectoryLock::acquire(&directory)?
-        };
         let mut db = Database::read(&directory)?;
         note.binding.check()?;
         let result = action(&directory, &mut db, key, generation)?;
