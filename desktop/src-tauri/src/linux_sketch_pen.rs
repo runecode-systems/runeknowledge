@@ -50,6 +50,7 @@ enum PenEvent {
         y: f64,
         pressure: f64,
     },
+    Outside,
     Up,
     Cancel,
     Disarmed,
@@ -67,12 +68,13 @@ struct Contact {
     device: gdk::Device,
     tool: gdk::DeviceTool,
     canceled: bool,
+    outside: bool,
 }
 
 struct Route {
     generation: u64,
     sequence: u64,
-    channel: Channel<Message>,
+    channel: Option<Channel<Message>>,
     bounds: Bounds,
     zoom: f64,
     widget_size: (i32, i32, i32),
@@ -92,15 +94,26 @@ impl Route {
 
     fn send(&mut self, event: PenEvent) -> bool {
         let message = self.next_message(event);
-        self.channel.send(message).is_ok()
+        self.channel
+            .as_ref()
+            .is_some_and(|channel| channel.send(message).is_ok())
+    }
+
+    fn disarm(&mut self) {
+        if let Some(contact) = &mut self.contact {
+            contact.canceled = true;
+        }
+        if let Some(channel) = self.channel.take() {
+            let message = self.next_message(PenEvent::Disarmed);
+            defer_channel_close(channel, Some(message));
+        }
     }
 
     fn disconnect(mut self, view: &WebView) {
-        let message = self.next_message(PenEvent::Disarmed);
+        self.disarm();
         for handler in self.handlers {
             view.disconnect(handler);
         }
-        defer_channel_close(self.channel, Some(message));
     }
 
     fn cancel_contact(&mut self) {
@@ -112,7 +125,7 @@ impl Route {
         }
     }
 
-    fn point(&self, view: &WebView, event: &gdk::Event) -> Option<(f64, f64, f64)> {
+    fn point(view: &WebView, event: &gdk::Event, zoom: f64) -> Option<(f64, f64, f64)> {
         // As in Wry's synthetic mouse path, coordinates in the WebView's own
         // GDK window are logical pixels. Page zoom alone converts them to CSS px.
         let window = event.window()?;
@@ -120,9 +133,10 @@ impl Route {
             return None;
         }
         let (x, y) = event.coords()?;
-        let (x, y) = (x / self.zoom, y / self.zoom);
+        let (x, y) = (x / zoom, y / zoom);
         let pressure = event.axis(AxisUse::Pressure)?;
-        (self.bounds.contains(x, y) && (0.0..=1.0).contains(&pressure)).then_some((x, y, pressure))
+        (x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&pressure))
+            .then_some((x, y, pressure))
     }
 
     fn event(&mut self, view: &WebView, event: &gdk::Event, geometry_current: bool) -> Propagation {
@@ -159,12 +173,15 @@ impl Route {
             // previous lift. Double/triple press companions follow ownership below.
             self.cancel_contact();
             self.contact = None;
-            if !geometry_current {
+            if !geometry_current || self.channel.is_none() {
                 return Propagation::Proceed;
             }
-            let Some((x, y, pressure)) = self.point(view, event) else {
+            let Some((x, y, pressure)) = Self::point(view, event, self.zoom) else {
                 return Propagation::Proceed;
             };
+            if !self.bounds.contains(x, y) {
+                return Propagation::Proceed;
+            }
             if self.send(PenEvent::Down {
                 x,
                 y,
@@ -175,13 +192,14 @@ impl Route {
                     device,
                     tool,
                     canceled: false,
+                    outside: false,
                 });
                 return Propagation::Stop;
             }
             return Propagation::Proceed;
         }
 
-        if let Some(contact) = &self.contact {
+        if let Some(contact) = &mut self.contact {
             if contact.device != device || contact.tool != tool {
                 return Propagation::Proceed;
             }
@@ -192,11 +210,17 @@ impl Route {
                     self.send(PenEvent::Up);
                 }
             } else if kind == MotionNotify && !contact.canceled {
-                if let Some((x, y, pressure)) = self.point(view, event) {
-                    self.send(PenEvent::Move { x, y, pressure });
-                } else {
-                    // Keep ownership through lift even after leaving the clip.
+                let Some((x, y, pressure)) = Self::point(view, event, self.zoom) else {
                     self.cancel_contact();
+                    return Propagation::Stop;
+                };
+                let outside = !self.bounds.contains(x, y);
+                let crossed_outside = outside && !contact.outside;
+                contact.outside = outside;
+                if crossed_outside {
+                    self.send(PenEvent::Outside);
+                } else if !outside {
+                    self.send(PenEvent::Move { x, y, pressure });
                 }
             }
             return Propagation::Stop;
@@ -247,6 +271,23 @@ fn disconnect(view: &WebView) {
     }
 }
 
+fn retire(view: &WebView, mut route: Route) {
+    if route.contact.is_some() {
+        // Retire the renderer route but suppress its owned contact until lift.
+        route.disarm();
+        ROUTE.with_borrow_mut(|(_, slot)| *slot = Some(route));
+    } else {
+        route.disconnect(view);
+    }
+}
+
+fn disarm(view: &WebView) {
+    let route = ROUTE.with_borrow_mut(|(_, slot)| slot.take());
+    if let Some(route) = route {
+        retire(view, route);
+    }
+}
+
 #[tauri::command]
 pub(crate) fn set_sketch_pen(
     window: WebviewWindow,
@@ -279,7 +320,7 @@ pub(crate) fn set_sketch_pen(
             };
             let (Some(bounds), Some(channel)) = (bounds, channel) else {
                 if let Some(previous) = previous {
-                    previous.disconnect(&view);
+                    retire(&view, previous);
                 }
                 return;
             };
@@ -287,7 +328,7 @@ pub(crate) fn set_sketch_pen(
             let mut route = Route {
                 generation,
                 sequence: 0,
-                channel,
+                channel: Some(channel),
                 bounds,
                 zoom,
                 widget_size: widget_size(&view),
@@ -310,12 +351,12 @@ pub(crate) fn set_sketch_pen(
             route.handlers = vec![
                 view.connect_event(|view, event| {
                     if event.event_type() == EventType::GrabBroken {
-                        disconnect(view);
+                        disarm(view);
                         return Propagation::Proceed;
                     }
-                    ROUTE.with_borrow_mut(|(_, current)| {
-                        let Some(current) = current else {
-                            return Propagation::Proceed;
+                    let (propagation, retired) = ROUTE.with_borrow_mut(|(_, slot)| {
+                        let Some(current) = slot else {
+                            return (Propagation::Proceed, None);
                         };
                         let geometry_current = page_zoom(view) == current.zoom
                             && widget_size(view) == current.widget_size;
@@ -324,16 +365,26 @@ pub(crate) fn set_sketch_pen(
                             // Suppress only an owned contact until the renderer
                             // supplies bounds for the new scale or size.
                         }
-                        current.event(view, event, geometry_current)
-                    })
+                        let propagation = current.event(view, event, geometry_current);
+                        let retired = if current.channel.is_none() && current.contact.is_none() {
+                            slot.take()
+                        } else {
+                            None
+                        };
+                        (propagation, retired)
+                    });
+                    if let Some(retired) = retired {
+                        retired.disconnect(view);
+                    }
+                    propagation
                 }),
                 view.connect_focus_out_event(|view, _| {
-                    disconnect(view);
+                    disarm(view);
                     Propagation::Proceed
                 }),
                 view.connect_grab_notify(|view, was_shadowed| {
                     if !was_shadowed {
-                        disconnect(view);
+                        disarm(view);
                     }
                 }),
                 view.connect_unmap(disconnect),

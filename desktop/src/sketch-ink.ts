@@ -63,7 +63,7 @@ function hits(stroke: Stroke, from: Point, to: Point) {
 
 export class Sketch {
   strokes: readonly Stroke[];
-  active: { id: number; tool: InkTool; before: readonly Stroke[]; last: Point; points: Point[]; limit: number } | null = null;
+  active: { id: number; tool: InkTool; before: readonly Stroke[]; last: Point; points: Point[]; limit: number; outside: boolean } | null = null;
   past: (readonly Stroke[])[] = [];
   future: (readonly Stroke[])[] = [];
 
@@ -82,7 +82,7 @@ export class Sketch {
       return false;
     }
     this.active = {
-      id, tool, before: this.strokes, last: point,
+      id, tool, before: this.strokes, last: point, outside: false,
       points: tool === "draw" ? [point] : [],
       limit: Math.min(MAX_POINTS, MAX_TOTAL_POINTS - this.pointCount),
     };
@@ -90,16 +90,36 @@ export class Sketch {
     return true;
   }
 
+  leave(id: number) {
+    const active = this.active;
+    if (active?.id !== id || active.outside) return;
+    active.outside = true;
+    if (active.tool === "draw") {
+      this.strokes = [...this.strokes, active.points];
+      active.points = [];
+      active.limit = Math.min(MAX_POINTS, MAX_TOTAL_POINTS - this.pointCount);
+    }
+  }
+
   move(id: number, point: Point) {
     const active = this.active;
-    if (active?.id !== id) return;
-    if (point.every((value, index) => value === active.last[index])) return;
+    if (active?.id !== id) return false;
+    if (active.outside) {
+      if (active.tool === "draw" && (this.strokes.length >= MAX_STROKES || !active.limit)) return false;
+      active.outside = false;
+      active.last = point;
+      if (active.tool === "erase") this.erase(point, point);
+      else active.points.push(point);
+      return true;
+    }
+    if (point.every((value, index) => value === active.last[index])) return true;
     if (active.tool === "erase") {
       this.erase(active.last, point);
     } else if (active.points.length < active.limit) {
       active.points.push(point);
     }
     active.last = point;
+    return true;
   }
 
   erase(from: Point, to: Point) {
@@ -112,7 +132,7 @@ export class Sketch {
     const active = this.active;
     if (active?.id !== id) return false;
     this.active = null;
-    if (active.tool === "draw") this.strokes = [...this.strokes, active.points];
+    if (active.points.length) this.strokes = [...this.strokes, active.points];
     if (active.before !== this.strokes) {
       this.past.push(active.before);
       if (this.past.length > HISTORY) this.past.shift();

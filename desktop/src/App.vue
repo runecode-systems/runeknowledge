@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import DraftRecovery from "./DraftRecovery.vue";
 import DraftEditor from "./DraftEditor.vue";
-import type { SketchNotice } from "./sketch-reference";
+import type { SketchNotice, SketchTarget } from "./sketch-reference";
 import NoteReader from "./NoteReader.vue";
 import NoteHeading from "./NoteHeading.vue";
 import NoteActions from "./NoteActions.vue";
@@ -23,6 +23,10 @@ const notebook = shallowRef<Notebook | null>(null);
 const tabs = ref<string[]>([]);
 const besidePath = ref<string | null>(null);
 const focusedPane = ref<"primary" | "beside" | null>("primary");
+const inkHost = ref<HTMLElement | null>(null);
+function noteInkTarget(note: Note): SketchTarget | undefined {
+  if (note.revision) return { session: note.session, path: note.path, revision: note.revision };
+}
 const sketchNotices = ref<(SketchNotice & { id: number; notebookLabel: string })[]>([]);
 let nextSketchNoticeId = 0;
 function reportSketch(notice: SketchNotice, notebookLabel: string) {
@@ -115,7 +119,10 @@ function useKeyboardFocus(event: KeyboardEvent) {
     && !event.altKey && !event.shiftKey) {
     if (event.isComposing || event.keyCode === 229 || doc.composing) return;
     event.preventDefault();
-    if (!event.repeat) void save(doc);
+    if (!event.repeat) {
+      const editor = focusedPane.value === "beside" ? besideEditor.value : primaryEditor.value;
+      void editor?.saveDraft();
+    }
     return;
   }
   if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -132,7 +139,7 @@ const {
   documentFor, findDocument, removeDocument, resetDocuments, invalidateDocuments,
   activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
   closeBlocked, closePending, closeError, canCancelClose, cancelClose, closeHint, protectClose, requestClose, editorFormat, besideFormat, noteSwitchHint,
-  startEdit, primaryBinding, besideBinding, save, draftSource, isDirty, source, dirty,
+  startEdit, primaryBinding, besideBinding, draftSource, isDirty, source, dirty,
   restoreDraft, discardRecovery, checkpointStatus,
 } = useNotebookDocuments(selectedPath, besidePath, {
   nextReadOrder,
@@ -147,7 +154,8 @@ const besideEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
 
 function leavePane(event: FocusEvent, editor: InstanceType<typeof DraftEditor> | null) {
   const pane = event.currentTarget as HTMLElement;
-  if (!pane.contains(event.relatedTarget as Node | null)) editor?.interruptSketch();
+  const next = event.relatedTarget as Node | null;
+  if (!pane.contains(next) && !editor?.containsInkFocus(next)) editor?.interruptSketch();
 }
 
 const menuReady = ref(false);
@@ -655,7 +663,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
 </script>
 
 <template>
-  <p v-if="closeError" role="status">{{ closeError }}
+  <p v-if="closeError" class="close-recovery" role="status">{{ closeError }}
     <button v-if="canCancelClose" class="control" type="button" @click="cancelClose">Retry close cancellation</button>
   </p>
   <header v-if="notebook" :inert="closePending" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
@@ -666,12 +674,12 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || hasDrafts" :disabled="hasDrafts" @click="choose">Open Notebook</button>
   </header>
-  <section v-if="sketchNotices.length" :inert="closePending" class="sketch-notices" aria-label="Sketch publication notices"
+  <section v-if="sketchNotices.length" :inert="closePending" class="sketch-notices" aria-label="Ink publication notices"
     @focusin="focusedPane = null">
     <div v-for="(notice, index) in sketchNotices" :key="notice.id">
       <template v-if="'reference' in notice">
-        <p role="status">Sketch published for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
-        <input type="text" readonly :value="notice.reference" :aria-label="'Sketch reference for ' + notice.path"
+        <p role="status">Ink added to disk for {{ notice.path }} in {{ notice.notebookLabel }}. Copy the reference to insert it in that note.</p>
+        <input type="text" readonly :value="notice.reference" :aria-label="'Ink reference for ' + notice.path"
           @focus="($event.target as HTMLInputElement).select()" />
       </template>
       <p v-else role="status">{{ notice.path }} in {{ notice.notebookLabel }}. {{ notice.message }}</p>
@@ -732,7 +740,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
             <p v-if="activeDocument && checkpointStatus(activeDocument)" role="status">{{ checkpointStatus(activeDocument) }}</p>
             <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
-              ref="primaryEditor" id="source-draft" :binding="primaryBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
+              ref="primaryEditor" id="source-draft" :ink-host="inkHost" :activate-pane="() => focusedPane = 'primary'" :binding="primaryBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
               :draft="draft" :source="source" :external="external" :dirty="dirty"
               :saving="activeDocument.saving" :recovering="activeDocument.recovering" />
             <p v-else-if="reading" role="status">Reading note…</p>
@@ -756,7 +764,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               <p v-else-if="notebook.diagnosticCount" class="muted">Editing requires a complete Notebook inspection.</p>
               <p v-else-if="!editorFormat" class="muted">Mixed line endings or standalone carriage returns require an external editor.</p>
               <p v-else-if="!note.revision" class="muted">A safe editing snapshot is unavailable. This view is read-only.</p>
-              <NoteReader :content="note.content" :mode="mode" :line="sourceMatch?.line" :phrase="sourceMatch?.phrase" />
+              <NoteReader :content="note.content" :mode="mode" :line="sourceMatch?.line" :phrase="sourceMatch?.phrase"
+                ink-id="primary-read-ink" :ink-host="inkHost" :ink-target="noteInkTarget(note)" />
               <section class="note-backlinks" aria-label="Backlinks">
                 <button v-if="notebook.diagnosticCount === 0" class="control" type="button"
                   :disabled="navigationBlocked || findingBacklinks" @click="findBacklinks">
@@ -793,7 +802,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             <p v-if="besideDocument?.status" role="status">{{ besideDocument.status }}</p>
             <p v-if="besideDocument && checkpointStatus(besideDocument)" role="status">{{ checkpointStatus(besideDocument) }}</p>
             <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
-              ref="besideEditor" id="beside-source-draft" :binding="besideBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
+              ref="besideEditor" id="beside-source-draft" :ink-host="inkHost" :activate-pane="() => focusedPane = 'beside'" :binding="besideBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
               :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
               :saving="besideDocument.saving" :recovering="besideDocument.recovering"
               :dirty="isDirty(besideDocument)" />
@@ -807,13 +816,15 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(besideDocument, true)"
                 @discard="discardRecovery(besideDocument)" />
               <p v-if="!canEditBeside" class="muted">This view is read-only.</p>
-              <NoteReader :content="besideDocument.note.content" mode="read" />
+              <NoteReader :content="besideDocument.note.content" mode="read" ink-id="beside-read-ink"
+                :ink-host="inkHost" :ink-target="noteInkTarget(besideDocument.note)" />
             </template>
           </section>
           </div>
         </div>
       </section>
     </div>
+    <div ref="inkHost" class="ink-host" />
   </main>
   <NewNoteDialog v-if="newNoteOpen && notebook" :session="notebook.session" :folder="folderPath ?? ''"
     :next-order="nextReadOrder" :inert="closePending" @close="closeNewNote" @created="acceptNewNote" />

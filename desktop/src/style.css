@@ -32,6 +32,16 @@ main {
 
 main.has-notebook { overflow: hidden; }
 
+/* Keep the native close recovery action above even an expanded Ink panel. */
+.close-recovery {
+  position: relative;
+  z-index: 40;
+  margin: 0;
+  padding: .65rem 1rem;
+  background: var(--surface-canvas);
+  border-bottom: 1px solid var(--border);
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -430,11 +440,6 @@ mark {
   justify-content: end;
 }
 
-.sketch-panel {
-  min-inline-size: 0;
-  margin-block-end: 1rem;
-}
-
 .sketch-tools, .sketch-tool-group, .sketch-input, .sketch-actions {
   display: flex;
   flex-wrap: wrap;
@@ -444,21 +449,21 @@ mark {
 
 .sketch-tools {
   min-inline-size: 0;
-  margin: 0 0 .55rem;
+  margin: 0 0 .35rem;
   padding: 0;
   border: 0;
-  column-gap: .85rem;
+  column-gap: .6rem;
 }
 
-.sketch-panel button { padding-inline: .65rem; }
-.sketch-panel .control[aria-pressed="true"] { border-color: var(--selection-marker); }
+.floating-panel button { min-height: 2rem; padding: .3rem .55rem; }
+.floating-panel .control[aria-pressed="true"] { border-color: var(--selection-marker); }
 .sketch-tools kbd { color: var(--text-muted); }
 .sketch-tools :disabled, .sketch-actions [aria-disabled="true"] { opacity: .65; }
 .sketch-input { min-inline-size: 0; }
 .sketch-input select {
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: 2.5rem;
+  min-block-size: 2rem;
   padding-inline: .4rem;
   font: inherit;
   color: var(--text);
@@ -467,25 +472,34 @@ mark {
   border-radius: .25rem;
 }
 
-:where(main):not(.keyboard-focus) :is(.sketch-panel, .sketch-input select):focus { outline: none; }
+:where(main):not(.keyboard-focus) :is(.floating-panel, .sketch-input select):focus { outline: none; }
 
 .sketch-surface {
   display: block;
-  /* Limit display width so the viewBox scales uniformly on short screens. */
-  inline-size: min(100%, 104vh);
-  background: var(--surface-sketch);
-  border: 1px solid var(--border);
+  /* Hit-test only the paper, not the space around the fitted viewBox. */
+  pointer-events: none;
   touch-action: none;
   user-select: none;
 }
-
-.sketch-actions { margin-block-start: .55rem; }
-.sketch-help, .sketch-status p {
-  font-size: .875rem;
-  line-height: 1.45;
-  margin: .45rem 0 0;
+.sketch-paper {
+  pointer-events: all;
+  fill: var(--surface-sketch);
+  stroke: var(--border);
+  vector-effect: non-scaling-stroke;
 }
-.sketch-help { color: var(--text-muted); }
+
+.sketch-actions { margin-block-start: .35rem; flex-wrap: nowrap; }
+.sketch-actions button { flex: none; }
+.sketch-actions .sketch-status { flex: 1; min-inline-size: 0; }
+/* Reserve the same space for a short hint and a scrollable recovery message. */
+.sketch-status {
+  block-size: 2.25rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: .875rem;
+  line-height: 1.125rem;
+}
+.sketch-status p { margin: 0; }
 
 .sketch-notices {
   max-block-size: 25vh;
@@ -495,4 +509,41 @@ mark {
 }
 .sketch-notices input {
   inline-size: min(36rem, 100%);
+}
+
+.ink-reference {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35em;
+  padding: 0 .3em;
+  border: 1px solid var(--border);
+  border-radius: .25em;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.ink-reference:hover { background: var(--surface-selected); }
+.ink-icon { inline-size: 1em; block-size: 1em; align-self: center; color: var(--selection-marker); }
+.ink-toggle { display: inline-flex; align-items: center; gap: .4rem; font-size: .9rem; }
+.ink-image {
+  display: block;
+  inline-size: min(100%, 56rem);
+  margin: .35rem 0;
+  background: var(--surface-sketch);
+  border: 1px solid var(--border);
+}
+.ink-image-status { display: block; color: var(--text-muted); }
+.ink-author-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ink-title { display: flex; align-items: center; gap: .5rem; margin-bottom: .35rem; }
+.ink-title input { flex: 1; min-inline-size: 0; }
+.ink-pad { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ink-pad > :not(.sketch-surface) { flex: none; }
+.floating-panel .sketch-surface { inline-size: 100%; block-size: 0; flex: 1; min-block-size: 5rem; }
+
+.ink-attachment {
+  color: inherit;
+  background: color-mix(in srgb, var(--selection-marker) 17%, transparent);
+  border-bottom: 1px solid var(--selection-marker);
+  margin-inline-end: .15em;
 }

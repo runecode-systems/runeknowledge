@@ -46,7 +46,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
     documentElement: {}, hasFocus: () => true, get activeElement() { return focused; },
     addEventListener(type, callback) { window.addEventListener(type, callback); },
     removeEventListener(type, callback) { window.removeEventListener(type, callback); },
-    elementFromPoint() { return nodes().find(node => node.tag === "svg" && node.isConnected); },
+    elementFromPoint() { return nodes().find(node => node.props["aria-label"] === "Ink drawing surface" && node.isConnected); },
   };
   let viewport = 1040;
   let focused;
@@ -59,8 +59,12 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
   function node(tag, text = "") {
     let captured;
     const element = markRaw({
-      tag, text, children: [], props: {},
+      tag, text, children: [], props: {}, style: {},
       ownerDocument: document,
+      get dataset() {
+        return Object.fromEntries(Object.entries(this.props).filter(([key]) => key.startsWith("data-"))
+          .map(([key, value]) => [key.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), String(value)]));
+      },
       get clientWidth() { return viewport; },
       get isConnected() {
         for (let target = this; target; target = target.parent) if (target === root) return true;
@@ -97,6 +101,8 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
       scrollIntoView(options) { this.revealOptions = options; },
       contains(target) { return this === target || [...descendants(this)].includes(target); },
       querySelectorAll(selector) {
+        const data = /^\[(data-ink-(?:text|line))\]$/.exec(selector);
+        if (data) return [...descendants(this)].filter(child => data[1] in child.props);
         assert.equal(selector, ".open-note > button:first-child");
         return [...descendants(this)].filter(child => child.tag === "button"
           && child.props["aria-label"]?.startsWith("Switch to "));
@@ -105,6 +111,8 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
         return [...descendants(this)].find(child => {
           if (selector === "[data-source-line]") return "data-source-line" in child.props;
           if (selector === '[aria-current="true"]') return child.props["aria-current"] === "true";
+          const end = /^\[data-ink-end="(\d+)"\]$/.exec(selector);
+          if (end) return String(child.props["data-ink-end"]) === end[1];
           return child.tag === selector;
         });
       },
@@ -285,6 +293,6 @@ function editInput(field, inputType, value, caret, options = {}) {
 }
 
 export {
-  mount, selection, renderedText, editableNote, splitChoice,
+  mount, selection, renderedText, rendererModule, editableNote, splitChoice,
   macKeys, linuxKeys, editorKey, historyInput, editInput,
 };

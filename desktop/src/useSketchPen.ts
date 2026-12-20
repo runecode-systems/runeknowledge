@@ -7,6 +7,7 @@ type Sample = { x: number; y: number; pressure: number };
 export type PenEvent =
   | (Sample & { phase: "down"; eraser: boolean })
   | (Sample & { phase: "move" })
+  | { phase: "outside" }
   | { phase: "up" }
   | { phase: "cancel" };
 type Message = (PenEvent | { phase: "disarmed" }) & { generation: number; sequence: number };
@@ -139,7 +140,10 @@ export function useSketchPen(
         const { x, y, pressure } = event;
         const { left, top, right, bottom } = live.bounds;
         if (!(x >= left && x < right && y >= top && y < bottom && pressure >= 0 && pressure <= 1)) return;
-        if (event.phase === "down" && !svg.contains(svg.ownerDocument.elementFromPoint(x, y))) return;
+        if (!svg.contains(svg.ownerDocument.elementFromPoint(x, y))) {
+          if (event.phase === "move") receive({ phase: "outside" }, live.inverse);
+          return;
+        }
       }
       receive(event, live.inverse);
     });
