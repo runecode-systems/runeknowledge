@@ -4,6 +4,7 @@
   --surface-sidebar: #eeefed;
   --surface-inset: #f3f4f2;
   --surface-selected: #e0e3e2;
+  --surface-sketch: #ffffff;
   --text: #21262c;
   --text-muted: #525b62;
   --border: #727977;
@@ -20,6 +21,7 @@
     --surface-sidebar: #25282c;
     --surface-inset: #282c31;
     --surface-selected: #343940;
+    --surface-sketch: #dcdfda;
     --text: #eeefed;
     --text-muted: #b6bec6;
     --border: #8c949e;

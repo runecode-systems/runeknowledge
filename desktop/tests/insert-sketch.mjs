@@ -159,6 +159,67 @@ test("mouse-classified input gets a hint in Pen only and inks after selecting fi
     encode([[sample(10, 20, null), sample(20, 25, null)]]));
 });
 
+test("sketch tool shortcuts update the pressed tool without moving focus or publishing ink", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "Original");
+  await ui.button("Insert Sketch").props.onClick();
+  const panel = ui.focused;
+  const svg = drawingSurface(ui, t);
+  const draw = ui.nodes().find(node => node.props["aria-keyshortcuts"] === "D");
+  const erase = ui.nodes().find(node => node.props["aria-keyshortcuts"] === "E");
+  const press = async (key, options) => {
+    let handled = false;
+    panel.props.onKeydown({ key, target: ui.focused, preventDefault() { handled = true; }, ...options });
+    await nextTick();
+    return handled;
+  };
+  const stroke = (id, points) => {
+    const sampleAt = ([clientX, clientY]) => ({
+      clientX, clientY, pointerId: id, pointerType: "pen", pressure: 0.5, button: 0, buttons: 1,
+      preventDefault() {},
+    });
+    svg.props.onPointerdown(sampleAt(points[0]));
+    for (const point of points.slice(1, -1)) svg.props.onPointermove(sampleAt(point));
+    svg.props.onPointerup(sampleAt(points.at(-1)));
+  };
+  const visiblePaths = () => svg.children.filter(path => path.props.d).length;
+
+  assert.equal(draw.props["aria-pressed"], true);
+  assert.equal(await press("e", { ctrlKey: true }), false);
+  assert.equal(await press("e", { isComposing: true }), false);
+  assert.equal(await press("e", { target: { tagName: "SELECT" } }), false);
+  assert.equal(erase.props["aria-pressed"], false);
+  // Three lines of ink and a two-box diagram with a connector.
+  for (const [id, y] of [65, 115, 165].entries()) {
+    stroke(id + 1, [[40, y], [55, y - 15], [70, y], [85, y - 15], [100, y]]);
+  }
+  stroke(4, [[40, 275], [260, 275], [260, 400], [40, 400], [40, 275]]);
+  stroke(5, [[415, 275], [635, 275], [635, 400], [415, 400], [415, 275]]);
+  stroke(6, [[260, 335], [415, 335], [390, 320], [415, 335], [390, 350]]);
+  await nextTick();
+  assert.equal(visiblePaths(), 6);
+  assert.equal(await press("e"), true);
+  assert.equal(erase.props["aria-pressed"], true);
+  assert.equal(draw.props["aria-pressed"], false);
+  assert.equal(ui.focused, panel);
+  stroke(7, [[335, 320], [335, 335], [335, 350]]);
+  await nextTick();
+  assert.equal(visiblePaths(), 5);
+  assert.equal(await press("d"), true);
+  assert.equal(draw.props["aria-pressed"], true);
+  stroke(8, [[260, 340], [415, 340]]);
+  await nextTick();
+  assert.equal(visiblePaths(), 6);
+  erase.props.onClick();
+  await nextTick();
+  assert.equal(erase.props["aria-pressed"], true);
+  assert.equal(await press("Escape"), true);
+  assert.equal(ui.focused, field);
+  assert.equal(field.value, "Original");
+  assert.equal(ui.calls.length, 0);
+});
+
 test("reopening reads the addressed asset and replaces only the exact selected reference", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -216,8 +277,8 @@ test("focus preflight and native busy feedback leave the ink available for a saf
   await nextTick();
   const svg = ui.nodes().find(node => node.props["aria-label"] === "Sketch drawing surface");
   const panel = ui.nodes().find(node => node.props["aria-label"] === "Sketch editor");
-  const status = panel.children.find(node => node.props.role === "status");
-  assert.ok(ui.nodes().indexOf(status) < ui.nodes().indexOf(svg));
+  const status = panel.children.find(node => node.props["aria-label"] === "Sketch note status");
+  assert.ok(ui.nodes().indexOf(status) > ui.nodes().indexOf(svg));
   const publish = ui.button("Publish sketch");
   const publishClick = () => publish.props.onClick({ currentTarget: publish });
 
@@ -263,7 +324,7 @@ for (const [race, failure] of [
     field.setSelectionRange(3, 3, "none");
     await ui.button("Insert Sketch").props.onClick();
     const panel = ui.focused;
-    const status = panel.children.find(node => node.props.role === "status");
+    const status = panel.children.find(node => node.props["aria-label"] === "Sketch note status");
     const publish = ui.button("Publish sketch");
     publish.props.onClick();
     const pending = takeCall(ui, "publish_sketch");

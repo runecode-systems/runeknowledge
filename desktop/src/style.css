@@ -432,20 +432,61 @@ mark {
 
 .sketch-panel {
   min-inline-size: 0;
-  max-inline-size: 42rem;
+  margin-block-end: 1rem;
 }
-.sketch-panel fieldset {
+
+.sketch-tools, .sketch-tool-group, .sketch-input, .sketch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+}
+
+.sketch-tools {
   min-inline-size: 0;
+  margin: 0 0 .55rem;
+  padding: 0;
+  border: 0;
+  column-gap: .85rem;
 }
+
+.sketch-panel button { padding-inline: .65rem; }
+.sketch-panel .control[aria-pressed="true"] { border-color: var(--selection-marker); }
+.sketch-tools kbd { color: var(--text-muted); }
+.sketch-tools :disabled, .sketch-actions [aria-disabled="true"] { opacity: .65; }
+.sketch-input { min-inline-size: 0; }
+.sketch-input select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 2.5rem;
+  padding-inline: .4rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+}
+
+:where(main):not(.keyboard-focus) :is(.sketch-panel, .sketch-input select):focus { outline: none; }
+
 .sketch-surface {
   display: block;
-  inline-size: 100%;
-  max-block-size: 50vh;
-  background: #fff;
-  border: 1px solid currentColor;
+  /* Limit display width so the viewBox scales uniformly on short screens. */
+  inline-size: min(100%, 104vh);
+  background: var(--surface-sketch);
+  border: 1px solid var(--border);
   touch-action: none;
   user-select: none;
 }
+
+.sketch-actions { margin-block-start: .55rem; }
+.sketch-help, .sketch-status p {
+  font-size: .875rem;
+  line-height: 1.45;
+  margin: .45rem 0 0;
+}
+.sketch-help { color: var(--text-muted); }
+
 .sketch-notices {
   max-block-size: 25vh;
   overflow: auto;
