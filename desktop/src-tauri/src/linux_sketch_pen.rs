@@ -42,13 +42,13 @@ enum PenEvent {
     Down {
         x: f64,
         y: f64,
-        pressure: f64,
+        pressure: Option<f64>,
         eraser: bool,
     },
     Move {
         x: f64,
         y: f64,
-        pressure: f64,
+        pressure: Option<f64>,
     },
     Outside,
     Up,
@@ -125,7 +125,7 @@ impl Route {
         }
     }
 
-    fn point(view: &WebView, event: &gdk::Event, zoom: f64) -> Option<(f64, f64, f64)> {
+    fn point(view: &WebView, event: &gdk::Event, zoom: f64) -> Option<(f64, f64, Option<f64>)> {
         // As in Wry's synthetic mouse path, coordinates in the WebView's own
         // GDK window are logical pixels. Page zoom alone converts them to CSS px.
         let window = event.window()?;
@@ -134,9 +134,10 @@ impl Route {
         }
         let (x, y) = event.coords()?;
         let (x, y) = (x / zoom, y / zoom);
-        let pressure = event.axis(AxisUse::Pressure)?;
-        (x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&pressure))
-            .then_some((x, y, pressure))
+        let pressure = event
+            .axis(AxisUse::Pressure)
+            .filter(|value| (0.0..=1.0).contains(value));
+        (x.is_finite() && y.is_finite()).then_some((x, y, pressure))
     }
 
     fn event(&mut self, view: &WebView, event: &gdk::Event, geometry_current: bool) -> Propagation {
@@ -289,7 +290,7 @@ fn disarm(view: &WebView) {
 }
 
 #[tauri::command]
-pub(crate) fn set_sketch_pen(
+pub(crate) async fn set_sketch_pen(
     window: WebviewWindow,
     generation: u64,
     bounds: Option<Bounds>,
@@ -302,6 +303,8 @@ pub(crate) fn set_sketch_pen(
         return Err("invalid_pen_route");
     }
     let channel = channel.map(|id| id.channel_on(window.as_ref().clone()));
+    let disarming = bounds.is_none();
+    let (applied, mut confirmation) = tauri::async_runtime::channel(1);
     window
         .with_webview(move |platform| {
             let view = platform.inner();
@@ -322,6 +325,7 @@ pub(crate) fn set_sketch_pen(
                 if let Some(previous) = previous {
                     retire(&view, previous);
                 }
+                let _ = applied.try_send(());
                 return;
             };
             let zoom = page_zoom(&view);
@@ -391,7 +395,12 @@ pub(crate) fn set_sketch_pen(
             ];
             ROUTE.with_borrow_mut(|(_, slot)| *slot = Some(route));
         })
-        .map_err(|_| "pen_webview_unavailable")
+        .map_err(|_| "pen_webview_unavailable")?;
+    if disarming {
+        // The palette may overlap the paper only after GTK retires the route.
+        confirmation.recv().await.ok_or("pen_disarm_unconfirmed")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

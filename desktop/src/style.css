@@ -448,6 +448,7 @@ mark {
 }
 
 .sketch-tools {
+  position: relative;
   min-inline-size: 0;
   margin: 0 0 .35rem;
   padding: 0;
@@ -473,6 +474,48 @@ mark {
 }
 
 :where(main):not(.keyboard-focus) :is(.floating-panel, .sketch-input select):focus { outline: none; }
+
+
+.ink-width input { inline-size: 5.5rem; }
+.ink-width output { inline-size: 6ch; font-variant-numeric: tabular-nums; }
+
+.ink-palette summary {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  min-block-size: 2rem;
+  padding-inline: .45rem;
+  cursor: pointer;
+}
+.ink-palette summary::-webkit-details-marker { display: none; }
+.ink-palette-panel {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(100% + .25rem);
+  inset-inline-start: 0;
+  display: grid;
+  gap: .5rem;
+  inline-size: min(21rem, 65vw);
+  padding: .6rem;
+  color: var(--text);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: .35rem;
+}
+.ink-hex { inline-size: 7ch; font: inherit; }
+.floating-panel button.ink-swatch { padding: .25rem; min-inline-size: 2rem; }
+.ink-color-dot {
+  display: inline-block;
+  inline-size: 1rem;
+  block-size: 1rem;
+  border: 1px solid var(--text-muted);
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.ink-swatch[aria-pressed="true"] .ink-color-dot {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 
 .sketch-surface {
   display: block;

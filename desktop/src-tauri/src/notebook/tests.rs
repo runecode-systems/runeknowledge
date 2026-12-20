@@ -60,6 +60,7 @@ fn matches_core_list_order_and_exact_fixture_bytes() {
             "Projects/Atlas/Decisions.md",
             "Projects/Atlas/Meeting notes.md",
             "Projects/Atlas/種.md",
+            "stylus-prototype/README.md",
         ]
     );
     assert_eq!(selected.paths, runeknowledge::list(&root).unwrap().paths);

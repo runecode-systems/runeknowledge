@@ -1,9 +1,9 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { onBeforeUnmount, shallowRef, watch, type Ref } from "vue";
+import { onBeforeUnmount, onUnmounted, shallowRef, watch, type Ref } from "vue";
 import { HEIGHT, WIDTH } from "./sketch-ink";
 
 type Bounds = { left: number; top: number; right: number; bottom: number };
-type Sample = { x: number; y: number; pressure: number };
+type Sample = { x: number; y: number; pressure: number | null };
 export type PenEvent =
   | (Sample & { phase: "down"; eraser: boolean })
   | (Sample & { phase: "move" })
@@ -14,6 +14,8 @@ type Message = (PenEvent | { phase: "disarmed" }) & { generation: number; sequen
 
 let nextGeneration = 0;
 const owner = shallowRef<{ panel: HTMLElement }>();
+// Panels share one GTK route. A palette can cover paper in either pane.
+const palettePauses = shallowRef(0);
 
 function usesNativePen() {
   return /Linux/.test(navigator.platform) && isTauri();
@@ -83,17 +85,34 @@ export function useSketchPen(
   interrupt: () => void,
   unavailable: () => void,
 ) {
-  if (!usesNativePen()) return false;
+  if (!usesNativePen()) return;
 
   let route: { generation: number; key: string; channel: Channel<Message> } | undefined;
   let frame = 0;
   let failedKey: string | undefined;
   let blurred = false;
+  let paused = false;
+
+  function pause() {
+    if (!paused) {
+      paused = true;
+      palettePauses.value++;
+    }
+    // Disarm even if a previous route has already been detached locally.
+    // The generation also invalidates any older arm still queued in GTK.
+    return invoke<void>("set_sketch_pen", { generation: ++nextGeneration });
+  }
+
+  function resume() {
+    if (!paused) return;
+    paused = false;
+    palettePauses.value--;
+  }
 
   function armedSurface() {
     const svg = surface.value;
     const doc = svg?.ownerDocument;
-    if (owner.value?.panel === panel() && enabled() && svg?.isConnected &&
+    if (!palettePauses.value && owner.value?.panel === panel() && enabled() && svg?.isConnected &&
         !blurred && doc?.hasFocus() && !doc.hidden) return svg;
   }
 
@@ -110,7 +129,7 @@ export function useSketchPen(
     const svg = armedSurface();
     const current = svg && geometry(svg);
     if (!svg || !current) {
-      detach(true);
+      detach(!palettePauses.value);
       failedKey = undefined;
       return;
     }
@@ -139,7 +158,8 @@ export function useSketchPen(
       if (event.phase === "down" || event.phase === "move") {
         const { x, y, pressure } = event;
         const { left, top, right, bottom } = live.bounds;
-        if (!(x >= left && x < right && y >= top && y < bottom && pressure >= 0 && pressure <= 1)) return;
+        if (!(x >= left && x < right && y >= top && y < bottom)) return;
+        if (!(pressure === null || (pressure >= 0 && pressure <= 1))) return;
         if (!svg.contains(svg.ownerDocument.elementFromPoint(x, y))) {
           if (event.phase === "move") receive({ phase: "outside" }, live.inverse);
           return;
@@ -184,6 +204,7 @@ export function useSketchPen(
     start();
   }, { flush: "post" });
   watch(enabled, value => { if (!value) detach(true); }, { flush: "sync" });
+  watch(palettePauses, () => start(), { flush: "sync" });
   window.addEventListener("focus", gainedFocus);
   window.addEventListener("blur", lostFocus);
   window.addEventListener("scroll", refresh, true);
@@ -210,6 +231,8 @@ export function useSketchPen(
     window.visualViewport?.removeEventListener("scroll", refresh);
     document.removeEventListener("visibilitychange", visibilityChanged);
   });
+  // Resume only after the palette DOM is gone.
+  onUnmounted(resume);
 
-  return true;
+  return { pause, resume };
 }

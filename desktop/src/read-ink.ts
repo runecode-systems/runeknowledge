@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { decode, type Stroke } from "./sketch-ink";
+import { decode } from "./sketch-svg";
+import type { Stroke } from "./sketch-ink";
 import type { SketchTarget } from "./sketch-reference";
 
 let pending: Promise<void> | undefined;

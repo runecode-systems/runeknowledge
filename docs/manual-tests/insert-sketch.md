@@ -13,7 +13,7 @@ input hardware used.
    WebView provides pressure. Try touch, mouse and trackpad input and confirm
    that they make no marks. A primary press delivered to the canvas as mouse
    input should show a hint about **Mouse or trackpad**. Explicitly select
-   **Mouse or trackpad (fixed width)** and confirm that mouse, trackpad, or mouse-classified
+   **Mouse or trackpad** and confirm that mouse, trackpad, or mouse-classified
    stylus input draws at a fixed width.
 2. Use the pen eraser where supported or **Erase** to erase groups of
    ink. Confirm that one **Undo stroke** removes the entire light-to-heavy
@@ -63,17 +63,17 @@ input hardware used.
    the note does not reflow, the prior window position and size are restored,
    new pen strokes still track the tip, and Undo/Redo still include the old
    strokes. Tab to the title grip or bottom-right corner and try the arrow
-   keys for keyboard move/resize. Verify controls never cover the paper.
+   keys for keyboard move/resize. Verify the rail stays outside the paper.
 2. With focus in the sketch editor, hold the pen over the paper and press
    **E** to switch to Erase. Erase one part of the diagram, then press **D**
-   and redraw it without moving keyboard focus. Tab to Draw and Erase and
+   to recall the last pen and redraw without moving keyboard focus. Tab to a pen and Erase and
    activate each with Space or Enter. Check that the keyboard focus outline
    and pressed tool are independently visible. Tab through the input selector,
    history, Add to note and Close. Check that the tool shortcuts
    leave the input selector, title field, and Markdown source alone.
 3. Repeat in light and dark appearance, in both sides of a split, and with
    the window narrow enough to stack the panes. At normal size, verify that
-   the paper takes most of the floating window and tools fit one row.
+   the paper takes most of the floating window and the tool buttons and Undo are within one tap.
    At narrow sizes, check that controls wrap
    without clipping, the entire paper width fits, and all actions can be
    reached by tabbing or scrolling. Trigger the mouse-input hint in Pen only
@@ -94,6 +94,54 @@ The physical GTK probe captured 766 pressure samples ranging from 0.002 to
 first stroke, pressure, eraser, finger rejection, re-entry and clean close on
 his Fedora ThinkPad. Repeat the canvas and controls walkthrough on the
 polished build and record the split, focus and scroll results for that build.
+
+### Everyday Ink on the Fedora ThinkPad
+
+Record the RuneKnowledge revision, Fedora session type, WebKitGTK version,
+and pen model. Use a fresh disposable copy of a fictional Notebook.
+
+1. In **Pen only**, make a light-to-heavy **Fountain** stroke at the default
+   width. Verify that pressure varies the width from the first contact.
+   Repeat with **Ballpoint** and verify an even line. In **Mouse or trackpad**,
+   verify that Fountain draws at its set width. Return to **Pen only** and
+   check that touch and mouse still leave the paper alone.
+2. Select a blue pin and a distinct width on Fountain. Write a word, switch
+   to **Highlighter**, and sweep over the word. Check that the highlight
+   stays behind the blue, with even coverage where the pass crosses itself.
+   Make another pass over part of the first. Only the overlap between
+   contacts should deepen. Tap **Fountain** once and verify the exact blue
+   and width. Repeat with Ballpoint, and check that **D** recalls that pen
+   after **E**.
+3. With Highlighter held down, move off the visible canvas, re-enter at
+   another position, and lift. Check for two runs with no bridge. Undo
+   once, then redo once. Repeat with Fountain, then erase a stroke and
+   undo the erasure. Expand and restore and check the same drawing and
+   history are present.
+4. In **Pen only**, use the physical pen to open **Color** and tap the
+   controls over the paper. Enter a six-digit hex value, try the native
+   color control, replace a pin, and move it one slot. Resize with
+   **Color** open and try the controls again. Check that these taps leave
+   the ink and undo history intact. Close **Color** and verify the next
+   pen contact draws with the selected color at the tip. Check the pin order with
+   the keyboard. Hover, then interrupt a different color before lifting.
+   Neither should add a recent. Use that color on a completed mark; it
+   should appear once in Recent and the pin order should stay the same.
+   Close and reopen the floating window, then restart the app and check
+   pin order and per-tool styles again.
+5. Add the drawing to the note and save. Open the resulting sibling SVG
+   directly in Firefox or another standalone SVG viewer. Check blue,
+   width, transparency, foreground ordering, and the re-entry gap. Include
+   a wide stroke at a paper edge. View the same SVG in both wide and tall
+   SVG viewports and check that ink stops at the 960×600 paper boundary.
+   Reopen the Ink in RuneKnowledge and check against the external rendering.
+6. In the disposable copy, open an existing stylus-v1 SVG through an Ink
+   reference. The [legacy test SVG](../../desktop/tests/fixtures/everyday-ink/legacy.svg)
+   can be copied beside a disposable note as
+   `rkn-sketch-0123456789abcdef0123456789abcdef.svg` and linked with a
+   relative Markdown image reference. Record its checksum before opening and after editing and
+   publishing a new colored mark. The old asset should have the same
+   checksum and appearance in the external viewer. Check the new sibling
+   contains the old strokes and the new mark and reopens in both viewers.
 
 ### Screenless Wacom (not yet verified)
 

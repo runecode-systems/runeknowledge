@@ -9,7 +9,7 @@ import { compileScript, parse } from "vue/compiler-sfc";
 const moduleUrls = new Map();
 function rendererModule(specifier) {
   if (!specifier.startsWith("./")) return import.meta.resolve(specifier);
-  const filename = specifier.slice(2) + (specifier.endsWith(".vue") ? "" : ".ts");
+  const filename = specifier.slice(2) + (/\.(vue|ts)$/.test(specifier) ? "" : ".ts");
   const url = new URL(`../src/${filename}`, import.meta.url);
   if (moduleUrls.has(url.href)) return moduleUrls.get(url.href);
   let source = readFileSync(url, "utf8");

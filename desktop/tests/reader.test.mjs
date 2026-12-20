@@ -10,3 +10,4 @@ import "./local-draft-recovery.mjs";
 import "./insert-sketch.mjs";
 
 import "./ink-placement.mjs";
+import "./everyday-ink.mjs";
