@@ -126,6 +126,49 @@ test("new sketch publishes visible pen work as one source transaction before exp
   await saving;
 });
 
+test("confirmed close cancellation preserves unfinished ink for publication", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const field = await editableNote(ui, "Original");
+  field.setSelectionRange(3, 3, "none");
+  await ui.button("Insert Sketch").props.onClick();
+  const panel = ui.focused;
+  const svg = drawingSurface(ui, t);
+  const pen = { pointerType: "pen", pointerId: 1, button: 0, buttons: 1,
+    clientX: 10, clientY: 20, pressure: 0.4, preventDefault() {} };
+  svg.props.onPointerdown(pen);
+  svg.props.onPointermove({ ...pen, clientX: 20, clientY: 25, pressure: 0.6 });
+  svg.props.onPointerup({ ...pen, clientX: 20, clientY: 25, pressure: 0.6 });
+
+  const closing = ui.requestClose();
+  const validation = takeCall(ui, "close_with_drafts");
+  const publish = ui.button("Publish sketch");
+  publish.props.onClick();
+  assert.equal(ui.calls.length, 0);
+
+  validation.reject("close_expired");
+  await new Promise(setImmediate);
+  const cancellation = takeCall(ui, "cancel_draft_close");
+  assert.equal(cancellation.args.attempt, validation.args.attempt);
+  assert.equal(publish.props["aria-disabled"], true);
+  publish.props.onClick();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(field.value, "Original");
+
+  cancellation.resolve(true);
+  await closing;
+  await nextTick();
+  panel.focus();
+  assert.equal(publish.props["aria-disabled"], false);
+  publish.props.onClick();
+  const publication = takeCall(ui, "publish_sketch");
+  assert.deepEqual(publication.args, { session: "1", path: "A.md", revision: "first", svg: ink });
+  publication.resolve({ asset: newAsset });
+  await new Promise(setImmediate);
+  assert.equal(field.value, "Ori" + sketchReference(newAsset) + "ginal");
+  assert.equal(ui.calls.length, 0);
+});
+
 test("mouse-classified input gets a hint in Pen only and inks after selecting fixed-width mode", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -323,7 +366,7 @@ test("invalid SVG, invalid asset replies, and canceled reads leave the source un
   assert.ok(!ui.nodes().some(node => node.props["aria-label"] === "Sketch reference for A.md"));
 });
 
-for (const race of ["selection", "text changed and undone", "IME", "explicit Save", "focus moved"]) {
+for (const race of ["selection", "text changed and undone", "IME", "explicit Save", "focus moved", "close cancelled"]) {
   test(`late publication preserves the source after ${race}`, async t => {
     const ui = mount();
     t.after(() => ui.unmount());
@@ -348,6 +391,13 @@ for (const race of ["selection", "text changed and undone", "IME", "explicit Sav
       const saving = ui.button("Save").props.onClick();
       takeCall(ui, "save_note").resolve({ session: "1", path: "A.md", revision: "first", outcome: "stale" });
       await saving;
+    }
+    if (race === "close cancelled") {
+      const closing = ui.requestClose();
+      takeCall(ui, "close_with_drafts").reject("close_expired");
+      await new Promise(setImmediate);
+      takeCall(ui, "cancel_draft_close").resolve(true);
+      await closing;
     }
     const before = [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection, ui.focused];
     pending.resolve({ asset: newAsset });

@@ -10,6 +10,8 @@ fn main() {
         "cancel_new_note",
         "create_new_note",
         "update_draft",
+        "close_with_drafts",
+        "cancel_draft_close",
         "publish_sketch",
         "read_sketch",
         "set_markdown_history_menu",

@@ -44,7 +44,7 @@ defineExpose({ field, menuHistory, moveMenuHistory });
 
 const notebookLabel = props.notebookLabel;
 const sketch = useEditorSketch(binding, field,
-  () => binding === props.binding && binding.writable() && !binding.composing && !props.draft.result,
+  () => binding === props.binding,
   snapshot, (before, after) => {
     breakInputRun();
     record(before, after);
@@ -436,7 +436,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         <p v-else-if="sketch.stale.value">The original source anchor changed or the sketch editor lost focus. Cancel the sketch and open it again at the intended insertion point.</p>
       </div>
       <SketchPad v-if="sketch.strokes.value" :strokes="sketch.strokes.value"
-        :panel="sketchPanel" :blocked="blocked || sketch.stale.value || sketch.publishing.value"
+        :panel="sketchPanel" :blocked="commandsBlocked || sketch.stale.value || sketch.publishing.value"
         @publish="sketch.publish" />
       <button class="control" type="button" @click="sketch.cancel">
         {{ sketch.publishing.value ? "Close sketch" : "Cancel sketch" }}

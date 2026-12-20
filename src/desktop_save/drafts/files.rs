@@ -72,7 +72,7 @@ pub(super) fn replace(directory: &File, bytes: &[u8]) -> io::Result<()> {
         // SAFETY: The descriptor is live and the names are static C strings.
         Ok(_) => status(unsafe { unlinkat(fd, STAGING.as_ptr(), 0) })?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     }
     let mut file = open_child(directory, STAGING, Access::Create)?;
     let replace = (|| {
