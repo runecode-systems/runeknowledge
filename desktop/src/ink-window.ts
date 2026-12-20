@@ -28,13 +28,11 @@ export function adjustInkBox(box: InkBox, width: number, height: number, dx: num
 }
 
 export function startInkBox(anchor: { left: number; top: number; bottom: number }, width: number, height: number): InkBox {
-  const w = Math.min(660, width * .78);
-  const preferred = Math.min(510, height * .8);
+  const h = Math.min(760, height * .88);
+  const w = Math.min(980, width * .88, Math.max(360, (h - 120) * 1.6 + 24));
   const below = height - anchor.bottom - 2 * margin;
   const above = anchor.top - 2 * margin;
-  const under = below >= preferred || (above < preferred && below >= above);
-  const room = under ? below : above;
-  const h = room >= 300 ? Math.min(preferred, room) : preferred;
+  const under = below >= h || (above < h && below >= above);
   const y = under ? anchor.bottom + margin : anchor.top - margin - h;
   return fitInkBox({ x: anchor.left, y, width: w, height: h }, width, height);
 }

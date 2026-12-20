@@ -505,6 +505,10 @@ function shortcut(event: KeyboardEvent) {
   if (!event.repeat) format(command.id);
 }
 
+const inkNotice = computed(() => sketch.status.value ||
+  (sketch.stale.value ? "The original source anchor changed or the ink window lost focus. Close the ink and open it again at the intended insertion point." :
+    !validInkTitle(sketch.title.value) ? "Use a title without brackets or backslashes." : ""));
+
 function keyShortcut(key: string) {
   return `${mac ? "Meta" : "Control"}+${key}`;
 }
@@ -564,20 +568,12 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         <input :value="sketch.title.value" @input="sketch.title.value = ($event.target as HTMLInputElement).value" maxlength="120" :disabled="sketch.publishing.value || sketch.stale.value"
           :aria-invalid="!validInkTitle(sketch.title.value)" />
       </label>
-      <p v-if="!validInkTitle(sketch.title.value)" class="muted">Use a title without brackets or backslashes.</p>
       <SketchPad v-if="sketch.strokes.value" ref="sketchPad" :strokes="sketch.strokes.value"
         :panel="sketchPanel" :blocked="blocked || sketch.stale.value || sketch.publishing.value"
         :cannot-publish="!validInkTitle(sketch.title.value)"
-        @publish="sketch.publish">
-        <button class="control" type="button" @click="sketch.cancel">
-          {{ sketch.publishing.value ? "Close ink" : "Cancel ink" }}
-        </button>
-      </SketchPad>
-      <button v-else class="control" type="button" @click="sketch.cancel">Cancel ink</button>
-      <div class="sketch-status" role="status" aria-label="Ink note status">
-        <p v-if="sketch.status.value">{{ sketch.status.value }}</p>
-        <p v-else-if="sketch.stale.value">The original source anchor changed or the ink window lost focus. Close the ink and open it again at the intended insertion point.</p>
-        <p v-else class="muted">Add the ink to the note or close the ink editor before saving.</p>
+        :note-status="inkNotice" @publish="sketch.publish" />
+      <div v-else class="sketch-status" role="status" aria-label="Ink note status" :title="inkNotice" tabindex="0">
+        <p>{{ inkNotice }}</p>
       </div>
     </FloatingPanel>
     <InkInsertPicker v-if="insert?.phase === 'pick'" :host="inkHost" :x="insert.x" :y="insert.y"

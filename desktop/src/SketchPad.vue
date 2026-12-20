@@ -1,26 +1,27 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, triggerRef, watch } from "vue";
+import { computed, ref, shallowRef, triggerRef, useId, watch } from "vue";
 import { HEIGHT, WIDTH, Sketch, sample, strokePath, toolFor, type InkMode, type InkTool, type Point, type Stroke } from "./sketch-ink";
 import { useSketchPen, type PenEvent } from "./useSketchPen";
 
-const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean; cannotPublish?: boolean; panel: HTMLElement | null }>();
+const props = defineProps<{ strokes: readonly Stroke[]; blocked: boolean; cannotPublish?: boolean; noteStatus: string; panel: HTMLElement | null }>();
 const emit = defineEmits<{ publish: [strokes: readonly Stroke[]] }>();
 const sketch = shallowRef(new Sketch(props.strokes));
+const clipId = useId();
 const surface = ref<SVGSVGElement | null>(null);
 const mode = ref<InkMode>("pen");
 const tool = ref<InkTool>("draw");
 const status = ref("");
 const mouseHint = "This press was reported as mouse input. Choose Mouse or trackpad for fixed-width drawing with input reported as a mouse.";
+const notice = computed(() => props.noteStatus || status.value || "Add ink, then Save the note to keep it.");
 const nativeUnavailable = "Native pen input is unavailable. Mouse or trackpad mode draws at a fixed width with input reported as a mouse.";
 const committed = computed(() => sketch.value.strokes);
 const paths = computed(() => committed.value.map(strokePath));
 const draftPath = computed(() => strokePath(sketch.value.active?.points ?? []));
 
 function pointFor(clientX: number, clientY: number, inverse: DOMMatrix,
-  pressure: number | null, previousWidth?: number, requireInside = false) {
+  pressure: number | null, previousWidth?: number) {
   const { x, y } = new DOMPoint(clientX, clientY).matrixTransform(inverse);
-  if (Number.isFinite(x) && Number.isFinite(y)
-      && (!requireInside || (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT))) {
+  if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT) {
     return sample(x, y, pressure, previousWidth);
   }
 }
@@ -55,7 +56,7 @@ function down(event: PointerEvent) {
     return;
   }
   const inverse = svg.getScreenCTM()?.inverse();
-  const point = inverse && pointFor(event.clientX, event.clientY, inverse, domPressure(event), undefined, true);
+  const point = inverse && pointFor(event.clientX, event.clientY, inverse, domPressure(event));
   if (!point) return;
   try {
     svg.setPointerCapture(event.pointerId);
@@ -70,15 +71,20 @@ function down(event: PointerEvent) {
 function move(event: PointerEvent, coalesced = true) {
   const active = sketch.value.active;
   if (active?.id !== event.pointerId) return;
-  const inverse = surface.value?.getScreenCTM()?.inverse();
-  if (!inverse) {
+  if (!coalesced && active.outside) return;
+  const svg = surface.value;
+  const inverse = svg?.getScreenCTM()?.inverse();
+  if (!svg || !inverse) {
     interrupt();
     return;
   }
   const events = coalesced ? event.getCoalescedEvents?.() : undefined;
   for (const detail of events?.length ? events : [event]) {
-    const point = pointFor(detail.clientX, detail.clientY, inverse, domPressure(detail), active.last[2]);
-    if (point && !append(active.id, point)) return;
+    const { clientX, clientY } = detail;
+    const hit = svg.ownerDocument.elementFromPoint(clientX, clientY);
+    const point = svg.contains(hit) && pointFor(clientX, clientY, inverse, domPressure(detail), active.last[2]);
+    if (!point) sketch.value.leave(active.id);
+    else if (!append(active.id, point)) return;
   }
   triggerRef(sketch);
 }
@@ -100,9 +106,8 @@ function begin(id: number, selected: InkTool, point: Point) {
 function append(id: number, point: Point) {
   const active = sketch.value.active;
   if (active?.id !== id) return false;
-  sketch.value.move(id, point);
-  if (active.tool === "draw" && active.points.length === active.limit) {
-    finish(id, "Stroke limit reached. Lift and start a new stroke.");
+  if (!sketch.value.move(id, point) || (active.tool === "draw" && active.points.length === active.limit)) {
+    finish(id, "Ink limit reached. Lift before drawing again.");
     if (id !== nativeId) release(id);
     return false;
   }
@@ -119,6 +124,11 @@ function nativeEvent(event: PenEvent, inverse: DOMMatrix) {
   }
   if (event.phase === "cancel") {
     finish(nativeId, "Input canceled. Visible edits kept.");
+    return;
+  }
+  if (event.phase === "outside") {
+    sketch.value.leave(nativeId);
+    triggerRef(sketch);
     return;
   }
   const point = pointFor(event.x, event.y, inverse, event.pressure);
@@ -193,8 +203,8 @@ function publish(event: MouseEvent) {
     </div>
     <label class="sketch-input">Input
       <select :value="mode" @change="changeMode">
-        <option value="pen">Pen only (pressure when available)</option>
-        <option value="mouse">Mouse or trackpad (fixed width)</option>
+        <option value="pen">Pen only</option>
+        <option value="mouse">Mouse or trackpad</option>
       </select>
     </label>
   </fieldset>
@@ -205,16 +215,18 @@ function publish(event: MouseEvent) {
     @pointercancel="finish($event.pointerId, 'Input canceled. Visible edits kept.')"
     @lostpointercapture="finish($event.pointerId, 'Pointer capture lost. Visible edits kept.')"
     @dragstart.prevent @contextmenu.prevent>
+    <defs>
+      <clipPath :id="clipId"><rect :width="WIDTH" :height="HEIGHT" /></clipPath>
+    </defs>
     <rect class="sketch-paper" :width="WIDTH" :height="HEIGHT" />
-    <path v-for="(path, index) in paths" :key="index" :d="path" />
-    <path :d="draftPath" />
+    <path v-for="(path, index) in paths" :key="index" :d="path" :clip-path="`url(#${clipId})`" />
+    <path :d="draftPath" :clip-path="`url(#${clipId})`" />
   </svg>
   <div class="sketch-actions">
     <button class="primary" type="button" :aria-disabled="blocked || cannotPublish" @click="publish">Add to note</button>
-    <slot />
+    <div class="sketch-status" role="status" aria-label="Ink note status" :title="notice" tabindex="0">
+      <p>{{ notice }}</p>
+    </div>
   </div>
-  <p class="sketch-help">Adding ink places an SVG reference in the note draft. The draft has not been
-    written to the note on disk yet.</p>
-  <div class="sketch-status sketch-input-status" role="status"><p v-if="status">{{ status }}</p></div>
   </div>
 </template>

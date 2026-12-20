@@ -47,8 +47,10 @@ input hardware used.
    note and leaves both sources and current focus alone.
 6. On Linux, repeat with the canvas partially clipped by scrolling. Try
    starting outside the visible drawing area and moving an active contact
-   past the clip, then back inside before lifting. Verify that outside ink is
-   rejected and a fresh contact is needed after crossing the boundary.
+   past the clip, then back inside before lifting. Verify that drawing resumes
+   without an off-paper mark or a line joining the two visible segments.
+   Undo once and verify that both segments are removed. A contact started
+   outside the visible paper must not start drawing on entry.
    During another contact, scroll the canvas or move focus to the other
    split pane or another window. Verify that late samples do not resume the
    old stroke or mark the other pane. Return focus and start a fresh stroke.
@@ -67,10 +69,12 @@ input hardware used.
    and redraw it without moving keyboard focus. Tab to Draw and Erase and
    activate each with Space or Enter. Check that the keyboard focus outline
    and pressed tool are independently visible. Tab through the input selector,
-   history, Add to note and Cancel ink. Check that the tool shortcuts
+   history, Add to note and Close. Check that the tool shortcuts
    leave the input selector, title field, and Markdown source alone.
 3. Repeat in light and dark appearance, in both sides of a split, and with
-   the window narrow enough to stack the panes. Check that controls wrap
+   the window narrow enough to stack the panes. At normal size, verify that
+   the paper takes most of the floating window and tools fit one row.
+   At narrow sizes, check that controls wrap
    without clipping, the entire paper width fits, and all actions can be
    reached by tabbing or scrolling. Trigger the mouse-input hint in Pen only
    and check that showing and clearing it leaves the paper in place.

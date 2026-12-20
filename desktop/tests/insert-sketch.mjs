@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { decode, encode, HEIGHT, WIDTH, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, sample, Sketch, toolFor } from "../src/sketch-ink.ts";
+import { decode, encode, HEIGHT, WIDTH, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, sample, Sketch, strokePath, toolFor } from "../src/sketch-ink.ts";
+import { startInkBox } from "../src/ink-window.ts";
 import { inkReferences, isSketchAsset, sketchAt, sketchReference, validInkTitle } from "../src/sketch-reference.ts";
 import { editInput, editableNote, editorKey, mount, splitChoice } from "./renderer-harness.mjs";
 
@@ -79,7 +80,7 @@ test("Markdown Commands is unavailable while the real source field is hidden, in
   await new Promise(setImmediate);
   takeCall(ui, "read_sketch").resolve(ink);
   await new Promise(setImmediate);
-  ui.button("Cancel ink").props.onClick();
+  ui.button("Close").props.onClick();
   await nextTick();
   assert.equal(ui.button("Commands").props.disabled, true);
   await ui.button("Commands").props.onClick(true);
@@ -157,7 +158,7 @@ test("new sketch publishes visible pen work as one source transaction before exp
   await ui.button("Add Ink").props.onClick();
   assert.equal(ui.calls.length, 0);
   assert.equal(ui.focused.props["aria-label"], "Ink editor");
-  ui.button("Cancel ink").props.onClick();
+  ui.button("Close").props.onClick();
   await nextTick();
   assert.equal(ui.calls.length, 0);
   assert.equal(field.value, source);
@@ -204,8 +205,7 @@ test("mouse-classified input gets a hint in Pen only and inks after selecting fi
   await ui.button("Add Ink").props.onClick();
   const svg = drawingSurface(ui, t);
   const input = ui.nodes().find(node => node.tag === "select" && node.props.value === "pen");
-  const status = svg.parent.children.slice(svg.parent.children.indexOf(svg) + 1)
-    .find(node => node.props.role === "status");
+  const status = ui.nodes().find(node => node.props["aria-label"] === "Ink note status");
   const press = { pointerType: "mouse", button: 0, buttons: 1, pointerId: 1,
     clientX: 10, clientY: 20, pressure: 0.4, preventDefault() {} };
   const release = { ...press, buttons: 0, clientX: 20, clientY: 25, pressure: 0 };
@@ -221,7 +221,7 @@ test("mouse-classified input gets a hint in Pen only and inks after selecting fi
 
   input.props.onChange({ target: { value: "mouse" } });
   await nextTick();
-  assert.ok(!status.children.some(node => node.tag === "p"));
+  assert.equal(status.children.find(node => node.tag === "p").text, "Add ink, then Save the note to keep it.");
   svg.props.onPointerdown(press);
   assert.equal(svg.hasPointerCapture(1), true);
   svg.props.onPointerup(release);
@@ -431,13 +431,13 @@ test("invalid SVG, invalid asset replies, and canceled reads leave the source un
   await opening;
   assert.ok(!ui.nodes().some(node => node.props["aria-label"] === "Ink drawing surface"));
   assert.ok(ui.nodes().some(node => node.text === "Could not open this ink for the current note revision."));
-  ui.button("Cancel ink").props.onClick();
+  ui.button("Close").props.onClick();
   await nextTick();
 
   opening = ui.button("Add Ink").props.onClick();
   await nextTick();
   const canceled = takeCall(ui, "read_sketch");
-  ui.button("Cancel ink").props.onClick();
+  ui.button("Close").props.onClick();
   canceled.resolve({ svg: ink });
   await opening;
   assert.ok(!ui.nodes().some(node => node.props["aria-label"] === "Ink drawing surface"));
@@ -481,7 +481,7 @@ for (const race of ["selection", "text changed and undone", "IME", "closing ink 
     }
     if (race === "closing ink and then saving") {
       await nextTick();
-      ui.button("Close ink").props.onClick();
+      ui.button("Close").props.onClick();
       await nextTick();
       const saving = ui.button("Save").props.onClick();
       takeCall(ui, "save_note").resolve({ session: "1", path: "A.md", revision: "first", outcome: "stale" });
@@ -624,6 +624,34 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   assert.ok(!ui.nodes().some(node => /reported as mouse input/.test(node.text)));
   first.inject({ phase: "down", generation: first.generation - 1, sequence: 1, ...point(20, 40, 1) });
   first.inject({ phase: "down", generation: first.generation, sequence: 2, ...point(20, 40, 1) });
+  first.send("down", point(11, 70, 0.8)); // Outside the armed clip.
+  first.send("move", point(60, 70, 0.8));
+  first.send("up");
+  first.send("down", point(20, 40, 0.2));
+  first.send("move", point(30, 40, 0.4));
+  const originalHit = svg.ownerDocument.elementFromPoint;
+  svg.ownerDocument.elementFromPoint = () => left;
+  first.send("move", point(100, 40, 0.8)); // Covered by another control.
+  svg.ownerDocument.elementFromPoint = originalHit;
+  first.send("outside");
+  first.send("outside");
+  first.send("move", point(170, 40, 0.7));
+  first.send("move", point(180, 40, 0.9));
+  first.send("up");
+  await nextTick();
+  const paths = () => svg.children.filter(path => path.props.d).map(path => path.props.d);
+  const separated = [
+    strokePath([sample(8, 20, 0.2), sample(18, 20, 0.4)]),
+    strokePath([sample(158, 20, 0.7), sample(168, 20, 0.9)]),
+  ];
+  assert.deepEqual(paths(), separated);
+  ui.button("Undo stroke").props.onClick();
+  await nextTick();
+  assert.deepEqual(paths(), []);
+  ui.button("Redo stroke").props.onClick();
+  await nextTick();
+  assert.deepEqual(paths(), separated);
+  ui.button("Undo stroke").props.onClick();
   first.send("down", point(20, 40, 0));
   first.send("move", point(30, 45, 0.5));
   first.send("move", point(40, 50, 0.9));
@@ -685,6 +713,7 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   svg.ownerDocument.elementFromPoint = hitTest;
   returned.send("move", point(70, 100, 1)); // No contact to resume.
   returned.send("down", point(500.5, 300.5, 0.1));
+  returned.send("outside");
   returned.send("cancel");
   returned.send("move", point(90, 100, 1));
   returned.send("down", point(100, 100, 0.7));
@@ -742,7 +771,7 @@ test("authoring shows titled, clickable Ink without presenting or rewriting the 
   const dialog = ui.nodes().find(node => node.props.role === "dialog" && node.props["aria-label"] === "Network layout");
   assert.ok(dialog);
   assert.equal(ui.calls.length, 0); // Newly written ink is already in this draft's cache.
-  ui.button("Cancel ink").props.onClick();
+  ui.button("Close").props.onClick();
   await nextTick();
   assert.equal(ui.focused, authorLink);
   const show = ui.nodes().find(node => node.tag === "input" && node.props.type === "checkbox");
@@ -822,6 +851,75 @@ test("ink paper and pointer starts use the same viewBox edges", async t => {
     [[1, 1], [WIDTH - 1, 1], [1, HEIGHT - 1], [WIDTH - 1, HEIGHT - 1]].map(([x, y]) => sample(x, y, .4)));
 });
 
+test("captured DOM pen pauses outside and erases only the visible portions of the sweep", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await editableNote(ui, "Original");
+  await ui.button("Add Ink").props.onClick();
+  const svg = drawingSurface(ui, t);
+  const pen = { pointerType: "pen", button: 0, buttons: 1, pointerId: 1, clientY: 40,
+    pressure: .4, preventDefault() {} };
+  const dispatch = (phase, clientX, extra = {}) => svg.props["onPointer" + phase]({ ...pen, clientX, ...extra });
+  dispatch("down", 200);
+  dispatch("up", 200);
+  dispatch("down", 10);
+  dispatch("move", 20);
+  dispatch("move", -2);
+  assert.equal(svg.hasPointerCapture(1), true);
+  dispatch("move", 390, { pressure: .7 });
+  dispatch("up", 400, { pressure: .8 });
+
+  // Sweep the two visible runs with the same excursion. The middle dot lies
+  // on the imaginary bridge and must survive.
+  ui.nodes().find(node => node.props["aria-keyshortcuts"] === "E").props.onClick();
+  dispatch("down", 10);
+  dispatch("move", 20);
+  dispatch("move", -2);
+  dispatch("move", 390);
+  dispatch("up", 400);
+  await nextTick();
+  const paths = () => svg.children.filter(path => path.props.d);
+  assert.deepEqual(paths().map(path => path.props.d), [strokePath([sample(200, 40, .4)])]);
+  ui.button("Undo stroke").props.onClick();
+  await nextTick();
+  assert.equal(paths().length, 3);
+  assert.ok(paths().every(path => /^url\(#.+\)$/.test(path.props["clip-path"])));
+  ui.button("Add to note").props.onClick();
+  assert.deepEqual(decode(takeCall(ui, "publish_sketch").args.svg), [
+    [sample(200, 40, .4)],
+    [sample(10, 40, .4), sample(20, 40, .4)],
+    [sample(390, 40, .7), sample(400, 40, .8)],
+  ]);
+});
+
+test("lifting inside does not restart a pen segment that left the paper", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await editableNote(ui, "Original");
+  await ui.button("Add Ink").props.onClick();
+  const svg = drawingSurface(ui, t);
+  const pen = { pointerType: "pen", button: 0, buttons: 1, pressure: .4,
+    pointerId: 1, clientX: 10, clientY: 30, preventDefault() {} };
+  svg.props.onPointerdown(pen);
+  svg.props.onPointermove({ ...pen, clientX: -1 });
+  svg.props.onPointerup({ ...pen, clientX: 300, pressure: 0, buttons: 0 });
+  assert.equal(svg.hasPointerCapture(1), false);
+  ui.button("Add to note").props.onClick();
+  assert.deepEqual(decode(takeCall(ui, "publish_sketch").args.svg), [[sample(10, 30, .4)]]);
+});
+
+test("floating Ink keeps the same large opening size across caret positions", () => {
+  const width = 1040;
+  const height = 680;
+  const high = startInkBox({ left: 110, top: 42, bottom: 63 }, width, height);
+  const low = startInkBox({ left: 900, top: 320, bottom: 340 }, width, height);
+  assert.equal(high.width, low.width);
+  assert.equal(high.height, low.height);
+  assert.ok(low.width > 760 && low.height > 560);
+  assert.ok(low.x >= 12 && low.x + low.width <= width - 12);
+  assert.ok(low.y >= 12 && low.y + low.height <= height - 12);
+});
+
 test("floating Ink moves, resizes and restores the same drawing surface and stroke history", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
@@ -836,7 +934,7 @@ test("floating Ink moves, resizes and restores the same drawing surface and stro
 
   const initial = { ...panel.props.style };
   header.props.onPointerdown(pointer(header));
-  header.props.onPointermove({ ...pointer(header), clientX: 195, clientY: 120 });
+  header.props.onPointermove({ ...pointer(header), clientX: 125, clientY: 70 });
   header.props.onPointerup(pointer(header));
   await nextTick();
   assert.notEqual(panel.props.style.left, initial.left);

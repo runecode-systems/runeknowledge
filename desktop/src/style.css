@@ -439,13 +439,13 @@ mark {
 
 .sketch-tools {
   min-inline-size: 0;
-  margin: 0 0 .55rem;
+  margin: 0 0 .35rem;
   padding: 0;
   border: 0;
-  column-gap: .85rem;
+  column-gap: .6rem;
 }
 
-.floating-panel button { padding-inline: .65rem; }
+.floating-panel button { min-height: 2rem; padding: .3rem .55rem; }
 .floating-panel .control[aria-pressed="true"] { border-color: var(--selection-marker); }
 .sketch-tools kbd { color: var(--text-muted); }
 .sketch-tools :disabled, .sketch-actions [aria-disabled="true"] { opacity: .65; }
@@ -453,7 +453,7 @@ mark {
 .sketch-input select {
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: 2.5rem;
+  min-block-size: 2rem;
   padding-inline: .4rem;
   font: inherit;
   color: var(--text);
@@ -478,16 +478,18 @@ mark {
   vector-effect: non-scaling-stroke;
 }
 
-.sketch-actions { margin-block-start: .55rem; }
-.sketch-help, .sketch-status p {
+.sketch-actions { margin-block-start: .35rem; flex-wrap: nowrap; }
+.sketch-actions button { flex: none; }
+.sketch-actions .sketch-status { flex: 1; min-inline-size: 0; }
+/* Reserve the same space for a short hint and a scrollable recovery message. */
+.sketch-status {
+  block-size: 2.25rem;
+  overflow: auto;
+  overscroll-behavior: contain;
   font-size: .875rem;
-  line-height: 1.45;
-  margin: .45rem 0 0;
+  line-height: 1.125rem;
 }
-.sketch-help { color: var(--text-muted); }
-/* Pen status can change during a stroke; its text must not move the paper. */
-.sketch-input-status { block-size: 2.65rem; overflow: auto; overscroll-behavior: contain; }
-.sketch-input-status p { margin-block-start: 0; }
+.sketch-status p { margin: 0; }
 
 .sketch-notices {
   max-block-size: 25vh;
@@ -523,7 +525,7 @@ mark {
 }
 .ink-image-status { display: block; color: var(--text-muted); }
 .ink-author-source { white-space: pre-wrap; overflow-wrap: anywhere; }
-.ink-title { display: flex; align-items: center; gap: .5rem; margin-bottom: .55rem; }
+.ink-title { display: flex; align-items: center; gap: .5rem; margin-bottom: .35rem; }
 .ink-title input { flex: 1; min-inline-size: 0; }
 .ink-pad { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .ink-pad > :not(.sketch-surface) { flex: none; }
