@@ -88,7 +88,8 @@ const reader = ref<HTMLElement | null>(null);
 const folderPath = ref<string | null>(null);
 const newNoteButton = ref<HTMLButtonElement | null>(null);
 const newNoteOpen = ref(false);
-const newNoteUnavailable = computed(() => choosing.value || composing.value || invalidated.value
+const creationUncertain = ref(false);
+const newNoteUnavailable = computed(() => choosing.value || composing.value || invalidated.value || creationUncertain.value
   || props.closeGuardUnavailable || notebook.value?.diagnosticCount !== 0);
 const folders = computed(() => notebookFolders(notebook.value?.paths ?? []));
 const splitUnavailable = computed(() => choosing.value || composing.value || invalidated.value
@@ -123,7 +124,7 @@ const invalidated = ref(false);
 const {
   documentFor, findDocument, removeDocument, resetDocuments, invalidateDocuments,
   activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
-  closeBlocked, closeHint, protectClose, editorFormat, besideFormat, noteSwitchHint,
+  closeBlocked, closePending, closeError, canCancelClose, cancelClose, closeHint, protectClose, requestClose, editorFormat, besideFormat, noteSwitchHint,
   startEdit, primaryBinding, besideBinding, save, draftSource, isDirty, source, dirty,
   restoreDraft, discardRecovery, checkpointStatus,
 } = useNotebookDocuments(selectedPath, besidePath, {
@@ -132,7 +133,7 @@ const {
   focusAfterEdit,
   reopenAfterDiscard,
 });
-defineExpose({ protectClose });
+defineExpose({ protectClose, requestClose });
 
 const primaryEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
 const besideEditor = ref<InstanceType<typeof DraftEditor> | null>(null);
@@ -277,7 +278,7 @@ function focusAfterEdit(doc: EditorDocument) {
 function reopenAfterDiscard(doc: EditorDocument, path: string) {
   if (doc === besideDocument.value) {
     void openBeside(path);
-  } else {
+  } else if (doc === activeDocument.value) {
     clearNote();
     const request = readRequest;
     void nextTick(() => {
@@ -294,7 +295,7 @@ onMounted(() => {
     void listen<{ generation: number; redo: boolean }>("markdown-history-menu", ({ payload }) => {
       const { generation, redo } = payload;
       const target = menuTarget.value;
-      if (!menuReady.value || generation !== menuGeneration || generation === deliveredGeneration
+      if (closePending.value || !menuReady.value || generation !== menuGeneration || generation === deliveredGeneration
         || !target?.history[redo ? "redo" : "undo"]) return;
       deliveredGeneration = generation;
       target.editor?.moveMenuHistory(redo);
@@ -378,10 +379,13 @@ function openNewNote() {
   newNoteOpen.value = true;
 }
 
-async function closeNewNote() {
+async function closeNewNote(uncertain = false) {
   newNoteOpen.value = false;
+  if (uncertain) {
+    creationUncertain.value = true;
+  }
   await nextTick();
-  newNoteButton.value?.focus();
+  (uncertain ? openButton.value : newNoteButton.value)?.focus();
 }
 
 async function acceptNewNote(reply: Note & { paths: string[] }) {
@@ -529,6 +533,7 @@ async function choose() {
     notebook.value = selection;
     readOrder = 0;
     notebookError.value = null;
+    creationUncertain.value = false;
     opened = true;
   } catch (error) {
     if (request !== chooseRequest) return;
@@ -637,7 +642,10 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
 </script>
 
 <template>
-  <header v-if="notebook" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
+  <p v-if="closeError" role="status">{{ closeError }}
+    <button v-if="canCancelClose" class="control" type="button" @click="cancelClose">Retry close cancellation</button>
+  </p>
+  <header v-if="notebook" :inert="closePending" class="toolbar" @focusin="focusedPane = null" :class="{ 'keyboard-focus': keyboardFocus }">
     <h1>RuneKnowledge</h1>
     <p class="picker-status muted" role="status">{{ choosing ? 'Opening Notebook…' : '' }}</p>
     <button ref="newNoteButton" class="control" type="button" :disabled="newNoteUnavailable"
@@ -645,7 +653,8 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     <button ref="openButton" class="control" :class="{ 'is-pending': choosing }" type="button"
       :aria-disabled="choosing || hasDrafts" :disabled="hasDrafts" @click="choose">Open Notebook</button>
   </header>
-  <main @focusin="focusedPane = null" :class="{ 'has-notebook': notebook, 'keyboard-focus': keyboardFocus }">
+  <main :inert="closePending" @focusin="focusedPane = null" :class="{ 'has-notebook': notebook, 'keyboard-focus': keyboardFocus }">
+    <p v-if="creationUncertain" role="alert">Note creation could not be confirmed. Reopen the Notebook and check the destination before creating another note.</p>
     <div v-if="!notebook" class="welcome">
       <h1>RuneKnowledge</h1>
       <div v-if="notebookError" role="alert">
@@ -780,5 +789,5 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
     </div>
   </main>
   <NewNoteDialog v-if="newNoteOpen && notebook" :session="notebook.session" :folder="folderPath ?? ''"
-    :next-order="nextReadOrder" @close="closeNewNote" @created="acceptNewNote" />
+    :next-order="nextReadOrder" :inert="closePending" @close="closeNewNote" @created="acceptNewNote" />
 </template>

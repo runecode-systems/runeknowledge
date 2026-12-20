@@ -16,30 +16,46 @@ async function acknowledge(request: Promise<string>) {
   }
 }
 
-export function draftCheckpoint(initialNote: Note) {
-  let note = initialNote;
-  let recovery = note.recovery?.status === "ready" ? note.recovery : undefined;
+async function mutateDraft(note: Note, revision: string, token: string, source: string | null) {
+  for (const delay of [25, 75, 150]) {
+    try {
+      return await acknowledge(updateDraft(note, revision, token, source));
+    } catch (error) {
+      // Native Busy means the store lock was refused before any mutation.
+      if (error !== "draft_busy") throw error;
+      await new Promise<void>(resolve => setTimeout(resolve, delay));
+    }
+  }
+  return acknowledge(updateDraft(note, revision, token, source));
+}
+
+export function draftCheckpoint(note: Note) {
+  const recovery = note.recovery?.status === "ready" ? note.recovery : undefined;
+  const original = recovery?.draft?.original ?? note.content;
   const state = shallowReactive({
     acknowledged: recovery?.draft?.source,
     pending: false,
-    failed: note.recovery?.status === "unavailable",
+    failure: undefined as "busy" | "unconfirmed" | undefined,
+    writeRevision: recovery?.revision,
+    closeRevision: recovery?.draft ? recovery.revision : undefined,
   });
   let token = recovery?.token;
   let wanted: string | undefined;
   let worker: Promise<void> | undefined;
   let attempted = false;
 
-  async function flush() {
+  async function flush(revision: string) {
     try {
-      if (!recovery || token === undefined) return;
-      while (wanted !== undefined && wanted !== state.acknowledged && !state.failed) {
+      if (token === undefined) return;
+      while (wanted !== undefined && wanted !== state.acknowledged) {
         attempted = true;
         const source = wanted;
-        token = await acknowledge(updateDraft(note, recovery.revision, token, source));
+        token = await mutateDraft(note, revision, token, source);
         state.acknowledged = source;
+        state.closeRevision = revision;
       }
-    } catch {
-      state.failed = true;
+    } catch (error) {
+      state.failure = error === "draft_busy" ? "busy" : "unconfirmed";
     } finally {
       worker = undefined;
       state.pending = false;
@@ -50,26 +66,54 @@ export function draftCheckpoint(initialNote: Note) {
     state,
     get touched() { return attempted || wanted !== undefined || state.acknowledged !== undefined; },
     checkpoint(source: string | null) {
-      if (!recovery || state.failed || source === null) return;
+      const revision = state.writeRevision;
+      if (revision === undefined || state.failure === "unconfirmed" || source === null) return;
+      state.failure = undefined;
       wanted = source;
       if (worker || wanted === state.acknowledged) return;
       state.pending = true;
       // Coalesce edits in the same turn (including late IME input).
-      worker = Promise.resolve().then(flush);
+      worker = Promise.resolve().then(() => flush(revision));
     },
     async settle() { await worker; },
-    rebind(latest: Note) {
-      if (latest.recovery?.status !== "ready") return;
-      note = latest;
-      recovery = latest.recovery;
+    closeCheckpoint(source: string | null) {
+      const revision = state.closeRevision;
+      if (source === null || state.pending || state.failure || source !== state.acknowledged
+        || revision === undefined || token === undefined) return;
+      return { session: note.session, path: note.path, revision, token, source };
+    },
+    revalidate(latest?: Note) {
+      state.writeRevision = undefined;
+      state.closeRevision = undefined;
+      const verified = latest?.recovery;
+      if (state.failure === "unconfirmed" || latest?.session !== note.session
+        || latest.path !== note.path || verified?.status !== "ready" || token === undefined) return;
+      const saved = verified.draft;
+      if (verified.token !== token || saved?.source !== state.acknowledged || (saved && saved.original !== original)) {
+        state.failure = "unconfirmed";
+        return;
+      }
+      // Native Busy is returned before any mutation.
+      if (state.failure === "busy") state.failure = undefined;
+      // An exact persisted copy can authorize close even when its base changed.
+      // Only native same-base verification can renew authorization to write.
+      if (saved) state.closeRevision = verified.revision;
+      if (latest.sameBase && latest.content === original && (!saved || saved.matchesBase)) {
+        state.writeRevision = verified.revision;
+      }
     },
     async remove(latest: Note) {
       await worker;
       if (!attempted && state.acknowledged === undefined) return latest;
       if (latest.recovery?.status !== "ready" || token === undefined) throw new Error("Draft identity unavailable");
       const revision = latest.recovery.revision;
-      const absent = await acknowledge(updateDraft(latest, revision, token, null));
-      return { ...latest, recovery: { status: "ready" as const, revision, token: absent, draft: null } };
+      try {
+        const absent = await mutateDraft(latest, revision, token, null);
+        return { ...latest, recovery: { status: "ready" as const, revision, token: absent, draft: null } };
+      } catch (error) {
+        if (error !== "draft_busy") state.failure = "unconfirmed";
+        throw error;
+      }
     },
   };
 }
@@ -77,6 +121,6 @@ export function draftCheckpoint(initialNote: Note) {
 export async function discardOfferedDraft(note: Note): Promise<Note> {
   const recovery = note.recovery;
   if (recovery?.status !== "ready" || !recovery.draft) return note;
-  const token = await acknowledge(updateDraft(note, recovery.revision, recovery.token, null));
+  const token = await mutateDraft(note, recovery.revision, recovery.token, null);
   return { ...note, recovery: { ...recovery, token, draft: null } };
 }

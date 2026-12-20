@@ -170,6 +170,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false) {
       return input.parent.props.onSubmit({ preventDefault() {} });
     },
     protectClose() { return app._instance.exposed.protectClose(); },
+    requestClose() { return app._instance.exposed.requestClose(); },
     get focused() { return focused; },
     button(label) {
       const button = nodes().find(n => n.tag === "button" && (n.props["aria-label"] ?? n.text) === label);

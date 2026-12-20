@@ -9,7 +9,8 @@ async function mount() {
   let closeGuardUnavailable = false;
   try {
     await getCurrentWindow().onCloseRequested(event => {
-      if (app?.protectClose()) event.preventDefault();
+      event.preventDefault();
+      void app?.requestClose();
     });
   } catch {
     closeGuardUnavailable = true;
