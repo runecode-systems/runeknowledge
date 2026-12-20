@@ -1,0 +1,44 @@
+body {
+  margin: 0;
+  background: #eef2ee;
+  color: #182525;
+  font: 1rem system-ui, sans-serif;
+}
+
+main {
+  max-width: 60rem;
+  margin: auto;
+  padding: 1rem;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+button, select, input {
+  font: inherit;
+  max-width: 100%;
+}
+
+button, select {
+  padding: 0.35em 0.55em;
+}
+
+button[aria-pressed="true"] {
+  background: #184d43;
+  color: white;
+}
+
+#surface {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+  outline: 1px solid #85968e;
+  touch-action: none;
+  user-select: none;
+}

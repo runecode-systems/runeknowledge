@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<title>RuneKnowledge stylus scratch</title>
+<link rel="stylesheet" href="scratch.css">
+<script type="module" src="scratch.mjs"></script>
+<main>
+  <h1>Stylus scratch</h1>
+  <div class="toolbar">
+    <label>Input <select id="input"><option value="pen">Pen only</option><option value="mouse">Mouse</option></select></label>
+    <button id="draw" aria-pressed="true">Draw</button>
+    <button id="erase" aria-pressed="false">Erase stroke</button>
+    <button id="undo" disabled>Undo</button>
+    <button id="redo" disabled>Redo</button>
+    <button id="save">Save SVG</button>
+    <label>Open SVG <input id="open" type="file" accept=".svg,image/svg+xml"></label>
+  </div>
+  <svg id="surface" aria-label="Scratch drawing surface" viewBox="0 0 960 600" fill="#182525">
+    <g id="committed"></g>
+    <path id="draft"></path>
+  </svg>
+  <p id="status" role="status">Pen only. Choose Mouse to draw with a mouse or trackpad.</p>
+  <p>A reopened file replaces this sketch and starts a fresh undo history.</p>
+</main>
+</html>
