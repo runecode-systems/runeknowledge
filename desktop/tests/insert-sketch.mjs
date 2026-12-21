@@ -828,11 +828,36 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   assert.equal(hex().props.value, "#a1b2c3");
   assert.equal(ui.calls.length, 0);
   hex().props.onInput({ target: { value: "#182525" } });
-  togglePalette();
-  await new Promise(setImmediate);
-  assert.equal(hex(), undefined);
-  const resumed = arm();
-  assert.ok(resumed.generation > pause.args.generation);
+  async function escapeFrom(control, pausedGeneration) {
+    control.focus();
+    assert.equal(ui.focused, control);
+    const escape = { key: "Escape", target: control,
+      stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
+    for (let target = control; target && !escape.stopped; target = target.parent) {
+      escape.currentTarget = target;
+      target.props?.onKeydown?.(escape);
+    }
+    assert.equal(escape.stopped, true);
+    assert.equal(escape.prevented, true);
+    assert.equal(ui.focused, summary);
+    assert.equal(ui.calls.length, 0);
+    await new Promise(setImmediate);
+    assert.equal(hex(), undefined);
+    assert.equal(svg.isConnected, true);
+    assert.ok(arm().generation > pausedGeneration);
+  }
+  const pin = ui.nodes().find(node => node.props["aria-label"]?.startsWith("Pinned color 1,"));
+  await escapeFrom(pin, pause.args.generation);
+  const width = ui.nodes().find(node => node.props["aria-valuetext"] === "3 px");
+  const grip = ui.nodes().find(node => node.props.class === "floating-panel-grip");
+  for (const sibling of [width, grip]) {
+    togglePalette();
+    const pause = takeCall(ui, "set_sketch_pen");
+    pause.resolve();
+    await new Promise(setImmediate);
+    assert.ok(hex());
+    await escapeFrom(sibling, pause.args.generation);
+  }
 
   togglePalette();
   takeCall(ui, "set_sketch_pen").reject("pen_disarm_unconfirmed");
@@ -841,7 +866,8 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   assert.ok(ui.nodes().some(node => node.text.includes("Try opening Color again.")));
   const recovered = arm();
 
-  // Native reentry can start while keyboard focus is still on the source.
+  // Native reentry can start after keyboard focus returns to the source.
+  left.focus();
   assert.equal(ui.focused, left);
   recovered.send("down", point(140, 80, 0.4));
   await nextTick();

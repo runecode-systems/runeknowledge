@@ -189,6 +189,7 @@ const nativePen = useSketchPen(surface, () => props.panel, () => !props.blocked 
   () => { status.value = nativeUnavailable; });
 
 const paletteOpen = ref(false);
+const palette = ref<InstanceType<typeof InkPalette> | null>(null);
 const paletteUnavailable = "Couldn’t pause native pen input. Try opening Color again.";
 let paletteOpening: Promise<void> | undefined;
 async function togglePalette() {
@@ -220,6 +221,13 @@ async function togglePalette() {
   } finally {
     if (paletteOpening === opening) paletteOpening = undefined;
   }
+}
+
+function closePalette() {
+  if (!paletteOpen.value) return false;
+  void togglePalette();
+  palette.value?.focusColor();
+  return true;
 }
 
 watch(() => props.blocked, blocked => { if (blocked) interrupt(); });
@@ -256,7 +264,7 @@ function toolShortcut(event: KeyboardEvent) {
   if (!event.repeat) selectTool(key === "d" ? preferences.value.pen : "erase");
 }
 
-defineExpose({ interrupt, toolShortcut });
+defineExpose({ closePalette, interrupt, toolShortcut });
 
 function history(redo: boolean) {
   if (redo) sketch.value.redo();
@@ -302,7 +310,7 @@ function publish(event: MouseEvent) {
         :aria-valuetext="`${width / 10} px`" @input="changeWidth" />
       <output>{{ width / 10 }} px</output>
     </label>
-    <InkPalette :open="paletteOpen" @toggle="togglePalette" />
+    <InkPalette ref="palette" :open="paletteOpen" :mode="mode" @toggle="togglePalette" />
   </fieldset>
   <svg ref="surface" class="sketch-surface" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
     fill="#182525" role="img" aria-label="Ink drawing surface"

@@ -118,12 +118,17 @@ and pen model. Use a fresh disposable copy of a fictional Notebook.
    undo the erasure. Expand and restore and check the same drawing and
    history are present.
 4. In **Pen only**, use the physical pen to open **Color** and tap the
-   controls over the paper. Enter a six-digit hex value, try the native
-   color control, replace a pin, and move it one slot. Resize with
-   **Color** open and try the controls again. Check that these taps leave
-   the ink and undo history intact. Close **Color** and verify the next
-   pen contact draws with the selected color at the tip. Check the pin order with
-   the keyboard. Hover, then interrupt a different color before lifting.
+   controls over the paper. Enter a six-digit hex value and move an RGB
+   slider. The full hex value and stroke sample should update in the same
+   picker, without a second color window. Check Fountain's tapered sample
+   in **Pen only** and even sample in **Mouse or trackpad**, and check the
+   Highlighter sample over its reference line. Open **Edit pins** to replace
+   a pin and move it one slot. Resize with **Color** open, then Tab to a
+   pinned swatch and press Escape. The picker should close, focus should
+   return to **Color**, and the sketch and undo history should remain intact.
+   Back in **Pen only**, verify the next pen contact draws with the selected
+   color at the tip. Check pin order with the keyboard. Hover, then interrupt
+   a different color before lifting.
    Neither should add a recent. Use that color on a completed mark; it
    should appear once in Recent and the pin order should stay the same.
    Close and reopen the floating window, then restart the app and check

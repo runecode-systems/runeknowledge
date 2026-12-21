@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { nextTick } from "vue";
 import { loadPreferences } from "../src/ink-preferences.ts";
-import { MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, Sketch, pathOf } from "../src/sketch-ink.ts";
+import { INK_COLOR, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, Sketch, pathOf } from "../src/sketch-ink.ts";
 import { decode, encode } from "../src/sketch-svg.ts";
 import { editableNote, mount } from "./renderer-harness.mjs";
 
@@ -95,8 +95,19 @@ test("the production rail recalls pen paint in one tap and records only complete
     pointerType: "pen", pointerId: 1, button: 0, buttons: 1, clientX, clientY, pressure, preventDefault() {},
   });
   const paths = () => svg.children.filter(node => node.props.d);
+  const preview = () => ui.nodes().find(node => node.props.class === "ink-stroke-sample");
 
   assert.equal(ui.button("Fountain").props["aria-pressed"], true);
+  await togglePalette();
+  const inputMode = ui.nodes().find(node => node.tag === "select" && node.props.value === "pen");
+  const samplePath = end => pathOf([INK_COLOR, 30, 100, [[[260, 310, end], [580, 240, 30], [940, 280, 30], [1340, 210, end]]]]);
+  assert.equal(preview().children[0].children[0].props.d, samplePath(15));
+  inputMode.props.onChange({ target: { value: "mouse" } });
+  await nextTick();
+  assert.equal(preview().children[0].children[0].props.d, samplePath(30));
+  inputMode.props.onChange({ target: { value: "pen" } });
+  await togglePalette();
+
   send("down", 10, .5);
   send("move", 20, .5);
   send("up", 25, 0);
@@ -108,6 +119,15 @@ test("the production rail recalls pen paint in one tap and records only complete
   send("up", 90, 0);
   await togglePalette();
   assert.ok(byLabel("Recent color #2357b5"));
+  assert.equal(ui.nodes().some(node => node.props.type === "color"), false);
+  assert.equal(preview().children[1].text, "Ballpoint · #2357b5 · 5.3 px");
+  assert.equal(preview().children[0].children[0].props.opacity, 1);
+  const ballpointPath = preview().children[0].children[0].props.d;
+  set(width(), 80);
+  await nextTick();
+  assert.equal(preview().children[1].text, "Ballpoint · #2357b5 · 8 px");
+  assert.notEqual(preview().children[0].children[0].props.d, ballpointPath);
+  set(width(), 53);
   await togglePalette();
 
   ui.button("Highlighter").props.onClick();
@@ -120,6 +140,9 @@ test("the production rail recalls pen paint in one tap and records only complete
   send("up", 80, 0);
   await togglePalette();
   assert.deepEqual(paths().map(path => path.props.opacity), [.32, .32, 1, 1]);
+  assert.equal(preview().children[1].text, "Highlighter · #f5c744 · 18 px");
+  assert.equal(preview().children[0].children[0].props.opacity, .32);
+  assert.equal(preview().children[0].children.find(node => node.props.class === "ink-sample-mark").props.stroke, INK_COLOR);
   assert.equal(ui.nodes().filter(node => node.props["aria-label"] === "Recent color #f5c744").length, 1);
   await togglePalette();
   ui.button("Undo stroke").props.onClick();
@@ -134,6 +157,27 @@ test("the production rail recalls pen paint in one tap and records only complete
   send("down", 110, .8);
   send("up", 130, 0);
   await togglePalette();
+  set(hex(), "#a1");
+  await nextTick();
+  assert.equal(hex().props.value, "#a1");
+  assert.equal(hex().props["aria-invalid"], true);
+  assert.equal(preview().children[0].children[0].props.fill, "#2357b5");
+  hex().props.onBlur();
+  await nextTick();
+  assert.equal(hex().props.value, "#2357b5");
+  set(hex(), "A1B2C3");
+  await nextTick();
+  assert.equal(hex().props["aria-invalid"], false);
+  assert.equal(preview().children[0].children[0].props.fill, "#a1b2c3");
+  const red = ui.nodes().find(node => node.tag === "label" && node.props.class === "ink-color-channel");
+  assert.equal(red.children[0].text.trim(), "Red");
+  assert.equal(red.children[1].props.value, 161);
+  set(red.children[1], "99");
+  await nextTick();
+  assert.equal(hex().props.value, "#63b2c3");
+  byLabel("Recent color #2357b5").props.onClick();
+  await nextTick();
+  assert.equal(hex().props.value, "#2357b5");
   set(hex(), "#a1b2c3");
   await togglePalette();
   send("move", 20, .7);
@@ -142,6 +186,11 @@ test("the production rail recalls pen paint in one tap and records only complete
   await togglePalette();
   assert.equal(byLabel("Recent color #a1b2c3"), undefined);
   assert.equal(byLabel("Pinned color 1, #182525").props["aria-pressed"], false);
+  const pinEditor = ui.nodes().find(node => node.props.class === "ink-pin-editor");
+  assert.equal(pinEditor.tag, "details");
+  assert.equal(pinEditor.props.open, undefined);
+  assert.equal(pinEditor.children[0].text, "Edit pins");
+  assert.equal(ui.button("Replace with current").parent.parent, pinEditor);
   ui.button("Replace with current").props.onClick();
   await nextTick();
   assert.ok(byLabel("Pinned color 1, #a1b2c3"));
