@@ -27,6 +27,7 @@ pub(super) enum SideEvent {
     Down(Edge),
     Up(Edge),
     Move { x: f64, y: f64 },
+    AmbiguousContact { x: f64, y: f64 },
     Cancel,
     Unavailable,
 }
@@ -52,6 +53,23 @@ impl SideButtons {
         let had_held = !self.held.is_empty();
         self.held.clear();
         had_held
+    }
+
+    fn detecting(&self) -> bool {
+        matches!(self.mode, Some(SideMode::Detect))
+    }
+
+    pub(super) fn invalidate_on_tip(&self, emulated: bool) -> bool {
+        !emulated && self.detecting() && !self.held.is_empty()
+    }
+
+    fn cancel_edge(&mut self) -> bool {
+        if self.detecting() {
+            // Invalidate the observation, but keep routing its genuine lift.
+            !self.held.is_empty()
+        } else {
+            self.clear_held()
+        }
     }
 
     fn accepts(&self, button: u32) -> bool {
@@ -105,9 +123,18 @@ fn source_id(device: &gdk::Device, tool: &gdk::DeviceTool) -> u64 {
     })
 }
 
+fn genuine_side_pen(
+    source: InputSource,
+    tool: DeviceToolType,
+    synthetic: bool,
+    emulated: bool,
+) -> bool {
+    source == InputSource::Pen && tool == DeviceToolType::Pen && !synthetic && !emulated
+}
+
 impl Route {
     pub(super) fn cancel_side(&mut self) {
-        if self.side.clear_held() {
+        if self.side.cancel_edge() {
             self.send(PenEvent::Side {
                 event: SideEvent::Cancel,
             });
@@ -143,10 +170,12 @@ impl Route {
             .source_device()
             .zip(event.device_tool())
             .filter(|(device, tool)| {
-                device.source() == InputSource::Pen
-                    && tool.tool_type() == DeviceToolType::Pen
-                    && !event.is_send_event()
-                    && !event.is_pointer_emulated()
+                genuine_side_pen(
+                    device.source(),
+                    tool.tool_type(),
+                    event.is_send_event(),
+                    event.is_pointer_emulated(),
+                )
             });
         let same_source = pen.as_ref().is_some_and(|(device, tool)| {
             SOURCE.with_borrow(|source| {
@@ -170,6 +199,9 @@ impl Route {
         };
         if !same_source {
             self.cancel_side();
+            if self.side.detecting() && !self.side.held.is_empty() {
+                return Propagation::Proceed;
+            }
         }
         let Some((x, y)) =
             Self::position(view, event, self.zoom).filter(|(x, y)| self.bounds.contains(*x, *y))
@@ -195,7 +227,10 @@ impl Route {
                 Propagation::Proceed
             };
         }
-        if kind == ButtonRelease && !self.side.held.contains(&button) {
+        if kind == ButtonRelease
+            && !self.side.held.contains(&button)
+            && !(self.side.detecting() && same_source)
+        {
             return Propagation::Proceed;
         }
         let source = source_id(&device, &tool);
@@ -219,6 +254,14 @@ impl Route {
                     .state()
                     .is_some_and(|state| state.contains(ModifierType::BUTTON1_MASK)))
         {
+            if kind == ButtonPress && self.side.detecting() {
+                // The tip may have touched down outside the test area. Even
+                // without a tracked hold, this press invalidates verification.
+                self.send(PenEvent::Side {
+                    event: SideEvent::AmbiguousContact { x, y },
+                });
+                return Propagation::Stop;
+            }
             self.cancel_side();
             return Propagation::Proceed;
         }
@@ -236,7 +279,7 @@ impl Route {
         };
         let side = if kind == ButtonPress {
             if self.side.held.contains(&button) {
-                self.cancel_side(); // A lost lift cannot turn a repeated down into a tap.
+                self.cancel_side(); // A repeated down cannot qualify as a new tap.
                 return Propagation::Stop;
             }
             self.side.held.push(button);
@@ -255,6 +298,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn side_buttons_require_genuine_pen_source_and_tool() {
+        use DeviceToolType::{Eraser, Pen};
+        assert!(genuine_side_pen(InputSource::Pen, Pen, false, false));
+        assert!(!genuine_side_pen(InputSource::Pen, Eraser, false, false));
+        assert!(!genuine_side_pen(InputSource::Eraser, Pen, false, false));
+        assert!(!genuine_side_pen(InputSource::Mouse, Pen, false, false));
+        assert!(!genuine_side_pen(
+            InputSource::Touchscreen,
+            Pen,
+            false,
+            false
+        ));
+        assert!(!genuine_side_pen(InputSource::Pen, Pen, true, false));
+        assert!(!genuine_side_pen(InputSource::Pen, Pen, false, true));
+    }
+
+    #[test]
     fn unverified_or_mismatched_release_of_a_held_button_cancels() {
         let side = SideButtons {
             mode: Some(SideMode::Detect),
@@ -266,6 +326,26 @@ mod tests {
         assert!(!side.ambiguous_release(Some(3), true));
         assert!(!side.ambiguous_release(Some(1), false));
         assert!(!side.ambiguous_release(Some(2), false));
+    }
+
+    #[test]
+    fn tip_transitions_invalidate_detection_but_preserve_the_held_button() {
+        let mut side = SideButtons {
+            mode: Some(SideMode::Detect),
+            held: vec![3],
+        };
+        assert!(side.invalidate_on_tip(false));
+        assert!(!side.invalidate_on_tip(true));
+        assert!(side.cancel_edge());
+        assert_eq!(side.held, vec![3]);
+        assert!(!side.ambiguous_release(Some(3), true));
+
+        side.mode = Some(SideMode::Bound {
+            source: 7,
+            buttons: vec![3],
+        });
+        assert!(!side.invalidate_on_tip(false));
+        assert_eq!(side.held, vec![3]);
     }
 
     #[test]

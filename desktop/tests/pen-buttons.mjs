@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { createPenButtonController, defaults, holdDelay, readPenPreferences } from "../src/pen-buttons.ts";
+import { bindingsFor, createPenButtonController, defaults, detectPenButtons, holdDelay, readPenPreferences } from "../src/pen-buttons.ts";
 import { editableNote, mount, renderedText } from "./renderer-harness.mjs";
 
-test("Ink Settings requires distinct hover and contact edges before the native route can undo or temporarily erase", async t => {
+test("Ink Settings saves verified one- and two-button mappings for the native route", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const position = { x: 80, y: 80 };
   const ui = mount("Linux x86_64", false, svg => {
@@ -58,18 +58,55 @@ test("Ink Settings requires distinct hover and contact edges before the native r
   side(detect, "up", 3, true);
   await nextTick();
   assert.doesNotMatch(renderedText(dialog), /contact · press and release/);
+  detect("down", { ...position, eraser: false, pressure: .4 });
+  side(detect, "down", 3, true);
+  detect("side", { event: { phase: "cancel" } }); // GTK invalidates the edge at tip lift.
+  detect("up");
+  detect("down", { ...position, eraser: false, pressure: .6 });
+  side(detect, "up", 3, true);
+  await nextTick();
+  assert.doesNotMatch(renderedText(dialog), /contact · press and release/);
   pair(detect, 2, true); // Different codes for the first button's hover and contact.
   await nextTick();
   assert.match(renderedText(dialog), /Hover and contact reported different buttons/);
   pair(detect, 3, true);
+  await nextTick();
+  assert.equal(storage.has("runeknowledge.ink-buttons.v1"), false);
+  side(detect, "down", 3);
+  side(detect, "down", 2);
+  detect("side", { event: { phase: "cancel" } });
+  side(detect, "up", 3, false, 8); // A different source cannot clear the hold.
+  side(detect, "up", 2);
+  await nextTick();
+  assert.equal(ui.button("Save one button").props.disabled, true);
+  assert.equal(ui.button("Check another switch").props.disabled, true);
+  ui.button("Save one button").props.onClick();
+  ui.button("Check another switch").props.onClick();
+  assert.equal(storage.size, 0);
+  side(detect, "up", 3);
+  await nextTick();
+  assert.equal(ui.button("Save one button").props.disabled, false);
+  ui.button("Check another switch").props.onClick();
+  await nextTick();
   pair(detect, 3, false); // Collapsed driver mapping.
   await nextTick();
   assert.match(renderedText(dialog), /Separate bindings are unavailable/);
-  assert.ok(ui.nodes().filter(node => node.tag === "fieldset").every(node => node.props.disabled));
+  assert.equal(ui.nodes().filter(node => node.tag === "fieldset").length, 0);
+  assert.doesNotMatch(renderedText(dialog), /Save one button/);
   pair(detect, 2, false);
   pair(detect, 2, true);
   await nextTick();
-  assert.deepEqual(readPenPreferences([...storage.values()][0]), {
+  assert.equal(storage.has("runeknowledge.ink-buttons.v1"), false);
+  side(detect, "down", 2, true);
+  await nextTick();
+  assert.equal(ui.button("Save two buttons").props.disabled, true);
+  ui.button("Save two buttons").props.onClick();
+  assert.equal(storage.size, 0);
+  side(detect, "up", 2, true);
+  await nextTick();
+  ui.button("Save two buttons").props.onClick();
+  await nextTick();
+  assert.deepEqual(readPenPreferences(storage.get("runeknowledge.ink-buttons.v1")), {
     mapping: { name: "Fictional pen", buttons: [3, 2] }, bindings: defaults(),
   });
   for (const action of ["toggle-highlighter", "palette"]) {
@@ -293,16 +330,163 @@ test("Ink Settings requires distinct hover and contact edges before the native r
   await ui.button("Settings").props.onClick();
   ui.calls.shift().resolve();
   ui.button("Restore default bindings").props.onClick();
+  assert.deepEqual(readPenPreferences(storage.get("runeknowledge.ink-buttons.v1")).bindings, defaults());
   dialog.props.onClose();
   await nextTick();
   send = arm(mode);
   send("side", { event: { phase: "unavailable" } });
   await nextTick();
+  arm(undefined); // Native tip input remains armed after bindings become unavailable.
   await ui.button("Settings").props.onClick();
-  assert.match(renderedText(surface("RuneKnowledge Settings")), /unavailable until both buttons are detected/);
+  ui.calls.shift().resolve();
+  assert.match(renderedText(surface("RuneKnowledge Settings")), /Verify a side button in hover and contact/);
   ui.button("Clear pen and bindings").props.onClick();
   assert.equal(storage.has("runeknowledge.ink-buttons.v1"), false);
-  surface("RuneKnowledge Settings").props.onClose();
+  ui.button("Detect buttons").props.onClick();
+  await nextTick();
+  const singleDialog = surface("RuneKnowledge Settings");
+  const single = arm({ mode: "detect" });
+  surface("Pen button test area").ownerDocument.elementFromPoint = () => surface("Pen button test area");
+  single("down", { ...position, eraser: true, pressure: .4 });
+  single("up");
+  await nextTick();
+  assert.match(renderedText(singleDialog), /Native eraser observed/);
+  assert.doesNotMatch(renderedText(singleDialog), /Save one button/);
+  pair(single, 3, false);
+  await nextTick();
+  assert.doesNotMatch(renderedText(singleDialog), /Save one button/);
+  pair(single, 3, true);
+  side(single, "down", 3, true);
+  await nextTick();
+  assert.equal(storage.has("runeknowledge.ink-buttons.v1"), false);
+  assert.equal(ui.button("Save one button").props.disabled, true);
+  side(single, "up", 3, true);
+  await nextTick();
+  const saveVerified = ui.button("Save one button");
+  assert.equal(saveVerified.props.disabled, false);
+  // The tip went down outside the test area, so GTK reports the side press
+  // without a tracked tip contact or a normal side-button down edge.
+  single("side", { event: { phase: "ambiguous_contact", ...position } });
+  saveVerified.props.onClick(); // The stale Save handler must fail before rerender.
+  assert.equal(storage.has("runeknowledge.ink-buttons.v1"), false);
+  await nextTick();
+  assert.doesNotMatch(renderedText(singleDialog), /Save one button/);
+  assert.match(renderedText(singleDialog), /Pen tip contact could not be verified/);
+  ui.calls.shift().resolve(); // Detection disarms while the switch is still held.
+  side(single, "up", 3, true);
+  ui.button("Detect buttons").props.onClick();
+  await nextTick();
+  const retry = arm({ mode: "detect" });
+  assert.doesNotMatch(renderedText(singleDialog), /Save one button/);
+  pair(retry, 3, false);
+  pair(retry, 3, true);
+  await nextTick();
+  ui.button("Save one button").props.onClick();
+  await nextTick();
+  assert.equal(ui.nodes().filter(node => node.tag === "legend" && renderedText(node).includes("GTK")).length, 1);
+  assert.match(renderedText(singleDialog), /Second customizable button: Not detected/);
+  assert.equal(JSON.parse(storage.get("runeknowledge.ink-buttons.v1")).version, 3);
+  assert.deepEqual(readPenPreferences(storage.get("runeknowledge.ink-buttons.v1")), {
+    mapping: { name: "Fictional pen", buttons: [3] }, bindings: defaults(1),
+  });
+  ui.calls.shift().resolve();
+  singleDialog.props.onClose();
+  await nextTick();
+  send = arm({ ...mode, buttons: [3] });
+  svg.ownerDocument.elementFromPoint = () => svg;
+  assert.equal(ui.button("Ballpoint").props["aria-pressed"], true);
+  pair(send, 2, false); // Even a stray unregistered edge cannot trigger the slot.
+  side(send, "down", 3, false, 8);
+  side(send, "up", 3, false, 8);
+  await nextTick();
+  assert.equal(ui.button("Ballpoint").props["aria-pressed"], true);
+  pair(send, 3, false);
+  await nextTick();
+  assert.equal(ui.button("Highlighter").props["aria-pressed"], true);
+  side(send, "down", 3);
+  t.mock.timers.tick(holdDelay);
+  const singlePause = ui.calls.shift();
+  side(send, "up", 3);
+  singlePause.resolve(true);
+  await new Promise(setImmediate);
+  assert.ok(hex());
+  assert.equal(ui.button("Highlighter").props["aria-pressed"], true);
+  send("reset");
+  await new Promise(setImmediate);
+  assert.equal(hex(), undefined);
+  ui.calls.shift().resolve();
+  send = arm({ ...mode, buttons: [3] });
+  const beforeErase = paths();
+  stroke();
+  await nextTick();
+  assert.equal(paths(), beforeErase + 1);
+  stroke(true);
+  await nextTick();
+  assert.ok(paths() < beforeErase + 1);
+  assert.equal(ui.button("Highlighter").props["aria-pressed"], true);
+});
+
+test("detection requires complete non-overlapping edges from the same source and tool name", () => {
+  const detection = detectPenButtons();
+  const edge = (phase, overrides = {}) => detection.receive({
+    phase, button: 3, source: 1, name: "Pen", contact: false, x: 20, y: 20, ...overrides,
+  });
+  edge("down");
+  edge("down", { button: 2 });
+  edge("up", { button: 2 });
+  assert.equal(edge("up"), undefined);
+  edge("down");
+  assert.equal(edge("up", { name: "Other pen" }), "source");
+  assert.equal(edge("up"), undefined);
+  edge("down");
+  assert.equal(edge("up"), 1);
+  edge("down", { contact: true, source: 2 });
+  assert.equal(edge("up", { contact: true, source: 2 }), "source");
+  assert.equal(detection.verified(), undefined);
+  edge("down", { contact: true });
+  assert.equal(edge("up", { contact: true }), 2);
+  assert.deepEqual(detection.verified(), { name: "Pen", source: 1, buttons: [3] });
+});
+
+test("legacy preferences infer custom actions by matching pen name and GTK button", () => {
+  const mapping = { name: "Pen", buttons: [3, 2] };
+  const bindings = defaults();
+  bindings[0].hold = "none";
+  bindings[1].tap = "palette";
+  const saved = readPenPreferences(JSON.stringify({ version: 1, mapping, bindings }));
+  assert.deepEqual(saved, { mapping, bindings: [
+    { ...bindings[0], custom: ["hold"] }, { ...bindings[1], custom: ["tap"] },
+  ] });
+  assert.deepEqual(readPenPreferences(JSON.stringify({ version: 2, mapping, bindings })), saved);
+  assert.deepEqual(bindingsFor({ ...mapping, buttons: [3] }, saved), [
+    { tap: "toggle-highlighter", hold: "none", custom: ["hold"] },
+  ]);
+  assert.deepEqual(bindingsFor({ ...mapping, buttons: [2, 3] }, saved), [
+    { tap: "palette", hold: "temporary-erase", custom: ["tap"] },
+    { tap: "toggle-highlighter", hold: "none", custom: ["hold"] },
+  ]);
+  assert.deepEqual(bindingsFor({ name: "Other pen", buttons: [3] }, saved), defaults(1));
+  for (const [version, buttons, entries] of [
+    [1, [3], defaults(1)], [2, [], []], [2, [3], defaults()], [2, [3, 3], defaults()],
+    [2, [1], defaults(1)], [2, [3], [{ tap: "temporary-erase", hold: "palette" }]],
+  ]) {
+    assert.equal(readPenPreferences(JSON.stringify({ version, mapping: { ...mapping, buttons }, bindings: entries })), undefined);
+  }
+});
+
+test("explicit overrides survive a mapping where their action is the default", () => {
+  const one = { name: "Pen", buttons: [3] };
+  const two = { ...one, buttons: [3, 2] };
+  const custom = { tap: "undo", hold: "palette", custom: ["tap", "hold"] };
+  const bindings = bindingsFor(two, { mapping: one, bindings: [custom] });
+  assert.deepEqual(bindings, [custom, defaults()[1]]);
+  const saved = readPenPreferences(JSON.stringify({ version: 3, mapping: two, bindings }));
+  assert.deepEqual(bindingsFor(one, saved), [custom]);
+  assert.deepEqual(bindingsFor({ ...two, buttons: [2, 3] }, saved), [defaults()[0], custom]);
+  assert.deepEqual(bindingsFor({ ...one, buttons: [4] }, saved), defaults(1));
+  assert.deepEqual(bindingsFor({ ...one, source: 2 }, {
+    ...saved, mapping: { ...two, source: 1 },
+  }), defaults(1));
 });
 
 test("pen-button Hold fires once, and independent temporary erase scopes survive the other release", t => {

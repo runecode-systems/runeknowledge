@@ -1,5 +1,5 @@
 import { ref, shallowRef } from "vue";
-import { defaults, readPenPreferences, type Bindings, type PenMapping, type VerifiedPen } from "./pen-buttons";
+import { bindingsFor, readPenPreferences, type Binding, type PenPreferences, type VerifiedPen } from "./pen-buttons";
 
 const storageKey = "runeknowledge.ink-buttons.v1";
 function load() {
@@ -8,17 +8,15 @@ function load() {
 }
 
 const saved = load();
-let mapping: PenMapping | undefined = saved?.mapping;
-export const penBindings = ref<Bindings>(saved?.bindings ?? defaults());
+let mapping: PenPreferences["mapping"] | undefined = saved?.mapping;
+export const penBindings = ref<Binding[]>(saved?.bindings ?? []);
 // Saved preferences cannot prove what today's driver is delivering.
 export const verifiedPen = shallowRef<VerifiedPen>();
 export const inkSettingsOpen = ref(false);
 
 export function verifyPen(pen: VerifiedPen) {
-  if (mapping?.name !== pen.name || mapping.buttons.some((button, index) => button !== pen.buttons[index])) {
-    penBindings.value = defaults();
-  }
-  mapping = { name: pen.name, buttons: pen.buttons };
+  penBindings.value = bindingsFor(pen, mapping && { mapping, bindings: penBindings.value });
+  mapping = pen;
   verifiedPen.value = pen;
   return savePenPreferences();
 }
@@ -26,7 +24,7 @@ export function verifyPen(pen: VerifiedPen) {
 export function savePenPreferences() {
   try {
     if (mapping) localStorage.setItem(storageKey, JSON.stringify({
-      version: 1, mapping, bindings: penBindings.value,
+      version: 3, mapping: { name: mapping.name, buttons: mapping.buttons }, bindings: penBindings.value,
     }));
     else localStorage.removeItem(storageKey);
     return true;
@@ -38,6 +36,6 @@ export function savePenPreferences() {
 export function clearPenPreferences() {
   verifiedPen.value = undefined;
   mapping = undefined;
-  penBindings.value = defaults();
+  penBindings.value = [];
   return savePenPreferences();
 }

@@ -1,12 +1,9 @@
-export const buttonSlots = [0, 1] as const;
-export type ButtonSlot = typeof buttonSlots[number];
 export type Gesture = "tap" | "hold";
 export type InkAction = "none" | "undo" | "temporary-erase" | "toggle-highlighter" | "palette";
-type Binding = Record<Gesture, InkAction>;
+export type Binding = Record<Gesture, InkAction> & { custom?: Gesture[] };
 export function bindingEnabled(binding: Binding) {
   return binding.tap !== "none" || binding.hold !== "none";
 }
-export type Bindings = [Binding, Binding];
 export type InkPosition = { x: number; y: number };
 
 export type SideEdge = InkPosition & {
@@ -16,8 +13,8 @@ export type SideEdge = InkPosition & {
   button: number;
   contact: boolean;
 };
-export type SideEvent = SideEdge | (InkPosition & { phase: "move" }) | { phase: "cancel" | "unavailable" };
-export type PenMapping = { name: string; buttons: [number, number] };
+export type SideEvent = SideEdge | (InkPosition & { phase: "move" | "ambiguous_contact" }) | { phase: "cancel" | "unavailable" };
+export type PenMapping = { name: string; buttons: number[] };
 export type VerifiedPen = PenMapping & { source: number };
 
 export const actions: Record<InkAction, string> = {
@@ -28,8 +25,23 @@ export const actions: Record<InkAction, string> = {
   palette: "Open tool and color palette",
 };
 
-export function defaults(): Bindings {
-  return [{ tap: "undo", hold: "temporary-erase" }, { tap: "toggle-highlighter", hold: "palette" }];
+export function defaults(count = 2): Binding[] {
+  const tools: Binding = { tap: "toggle-highlighter", hold: "palette" };
+  return count === 1 ? [tools] : [{ tap: "undo", hold: "temporary-erase" }, tools];
+}
+
+export type PenPreferences = { mapping: PenMapping & { source?: number }; bindings: Binding[] };
+
+export function bindingsFor(pen: PenMapping & { source?: number }, saved: PenPreferences | undefined) {
+  return defaults(pen.buttons.length).map((binding, slot) => {
+    const button = pen.buttons[slot];
+    if (button === undefined || !saved || saved.mapping.name !== pen.name ||
+        (saved.mapping.source !== undefined && saved.mapping.source !== pen.source)) return binding;
+    const previous = saved.bindings[saved.mapping.buttons.indexOf(button)];
+    if (!previous?.custom?.length) return binding;
+    for (const gesture of previous.custom) binding[gesture] = previous[gesture];
+    return { ...binding, custom: [...previous.custom] };
+  });
 }
 
 function validButton(value: unknown): value is number {
@@ -41,17 +53,31 @@ function validAction(action: unknown, gesture: Gesture): action is InkAction {
     && (gesture === "hold" || action !== "temporary-erase");
 }
 
-export function readPenPreferences(json: string | null): { mapping: PenMapping; bindings: Bindings } | undefined {
+export function readPenPreferences(json: string | null): PenPreferences | undefined {
   try {
     const data = JSON.parse(json ?? "null");
+    const version = data?.version;
     const mapping = data?.mapping;
     const bindings = data?.bindings;
-    if (data?.version !== 1 || typeof mapping?.name !== "string" || !mapping.name.trim()
-        || !Array.isArray(mapping.buttons) || mapping.buttons.length !== 2
+    if ((version !== 1 && version !== 2 && version !== 3) || typeof mapping?.name !== "string" || !mapping.name.trim()
+        || !Array.isArray(mapping.buttons) || (mapping.buttons.length !== 2 && (version === 1 || mapping.buttons.length !== 1))
         || !mapping.buttons.every(validButton) || mapping.buttons[0] === mapping.buttons[1]
-        || !Array.isArray(bindings) || bindings.length !== 2
+        || !Array.isArray(bindings) || bindings.length !== mapping.buttons.length
         || !bindings.every(binding => validAction(binding?.tap, "tap") && validAction(binding?.hold, "hold"))) return;
-    return { mapping, bindings: [bindings[0], bindings[1]] };
+    if (version === 3 && !bindings.every(binding => binding.custom === undefined ||
+        (Array.isArray(binding.custom) && binding.custom.every((gesture: unknown) =>
+          gesture === "tap" || gesture === "hold") && new Set(binding.custom).size === binding.custom.length))) return;
+    const original = defaults(mapping.buttons.length);
+    return {
+      mapping: { name: mapping.name, buttons: mapping.buttons },
+      bindings: bindings.map(({ tap, hold, custom }: Binding, index: number) => {
+        const binding = { tap, hold };
+        const base = original[index];
+        const overrides = version === 3 ? custom : (["tap", "hold"] as const)
+          .filter(gesture => base && binding[gesture] !== base[gesture]);
+        return overrides?.length ? { ...binding, custom: overrides } : binding;
+      }),
+    };
   } catch {
     return;
   }
@@ -62,31 +88,39 @@ export function readPenPreferences(json: string | null): { mapping: PenMapping; 
 export function detectPenButtons() {
   const observations: SideEdge[] = [];
   let pending: SideEdge | undefined;
+  const held = new Map<number, SideEdge>();
 
   return {
-    cancel() { pending = undefined; },
-    receive(edge: SideEdge) {
+    cancel() {
+      pending = undefined;
+    },
+    verified(): VerifiedPen | undefined {
+      const [first, , second] = observations;
+      if (!first || held.size || (observations.length !== 2 && observations.length !== 4)) return;
+      return { source: first.source, name: first.name, buttons: second ? [first.button, second.button] : [first.button] };
+    },
+    receive(edge: SideEdge, observe = true) {
+      if (!validButton(edge.button) || !Number.isSafeInteger(edge.source) || edge.source <= 0 || !edge.name.trim()) return;
       if (edge.phase === "down") {
-        // A second press before release makes the physical slot ambiguous.
-        pending = pending ? undefined : edge;
+        pending = observe && !held.size ? edge : undefined;
+        if (!held.has(edge.button)) held.set(edge.button, edge);
         return;
       }
       const down = pending;
       pending = undefined;
-      if (!down || down.source !== edge.source || down.button !== edge.button
-          || down.contact !== edge.contact || !validButton(edge.button)) return;
+      const press = held.get(edge.button);
+      if (press && (press.source !== edge.source || press.name !== edge.name)) return "source";
+      held.delete(edge.button);
+      if (!observe) return;
+      if (!down || down.button !== edge.button || down.contact !== edge.contact) return;
       const first = observations[0];
       const hover = observations.length % 2 === 0;
       if (edge.contact === hover) return;
-      const previous = observations.at(-1);
       if (first && (edge.source !== first.source || edge.name !== first.name)) return "source";
-      if (!hover && edge.button !== previous?.button) return "contact";
+      if (!hover && edge.button !== observations.at(-1)?.button) return "contact";
       if (observations.length === 2 && edge.button === first?.button) return "duplicate";
-      observations.push(edge);
-      if (observations.length === 4 && first) {
-        return { source: first.source, name: first.name, buttons: [first.button, edge.button] } satisfies VerifiedPen;
-      }
-      return observations.length;
+      if (observations.length === 4) return;
+      return observations.push(edge);
     },
   };
 }
@@ -104,7 +138,7 @@ export const holdDelay = 350;
 
 export function createPenButtonController(handlers: InkActionHandlers) {
   type Press = { binding: Binding; timer: ReturnType<typeof setTimeout>; held: boolean; position: InkPosition };
-  const presses = new Map<ButtonSlot, Press>();
+  const presses = new Map<number, Press>();
 
   function run(action: InkAction, point: InkPosition) {
     switch (action) {
@@ -129,13 +163,13 @@ export function createPenButtonController(handlers: InkActionHandlers) {
   }
 
   return {
-    down(slot: ButtonSlot, binding: Binding, position: InkPosition) {
-      if (presses.has(slot) || !bindingEnabled(binding)) return;
+    down(button: number, binding: Binding, position: InkPosition) {
+      if (presses.has(button) || !bindingEnabled(binding)) return;
       const press: Press = {
         binding: { ...binding }, held: false, position,
         timer: setTimeout(() => hold(press), holdDelay),
       };
-      presses.set(slot, press);
+      presses.set(button, press);
     },
     move(position: InkPosition) {
       for (const press of presses.values()) press.position = position;
@@ -145,11 +179,11 @@ export function createPenButtonController(handlers: InkActionHandlers) {
         if (press.binding.hold === "temporary-erase") hold(press);
       }
     },
-    up(slot: ButtonSlot, position: InkPosition) {
-      const press = presses.get(slot);
+    up(button: number, position: InkPosition) {
+      const press = presses.get(button);
       if (!press) return;
       clearTimeout(press.timer);
-      presses.delete(slot);
+      presses.delete(button);
       if (!press.held) run(press.binding.tap, position);
       else if (press.binding.hold === "temporary-erase" && !erasing()) handlers.temporaryErase(false);
     },

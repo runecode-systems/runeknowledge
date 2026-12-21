@@ -4,7 +4,7 @@ import { DEFAULT_PEN_WIDTH, HEIGHT, WIDTH, MIN_PAINT_WIDTH, MAX_PAINT_WIDTH, Ske
   pathOf, toolFor, type InkMode, type InkTool, type Paint, type Point, type Stroke } from "./sketch-ink";
 import { currentPaint, preferences, rememberColor, selectPaint, tools, updateStyle, type PaintTool } from "./ink-preferences";
 import InkPalette from "./InkPalette.vue";
-import { bindingEnabled, buttonSlots, createPenButtonController, type InkActionHandlers, type InkPosition, type SideEvent } from "./pen-buttons";
+import { bindingEnabled, createPenButtonController, type InkActionHandlers, type InkPosition, type SideEvent } from "./pen-buttons";
 import { inkSettingsOpen, penBindings, verifiedPen } from "./ink-button-preferences";
 import { geometry, useSketchPen, type PenEvent } from "./useSketchPen";
 
@@ -213,10 +213,11 @@ function sideEvent(event: SideEvent) {
     penButtons.move(event);
   } else if ("source" in event) {
     const pen = verifiedPen.value;
-    const slot = buttonSlots.find(slot => pen?.source === event.source && pen.buttons[slot] === event.button);
-    if (slot === undefined) return;
-    if (event.phase === "down") penButtons.down(slot, penBindings.value[slot], event);
-    else penButtons.up(slot, event);
+    if (pen?.source !== event.source || pen.name !== event.name) return;
+    const binding = penBindings.value[pen.buttons.indexOf(event.button)];
+    if (!binding) return;
+    if (event.phase === "down") penButtons.down(event.button, binding, event);
+    else penButtons.up(event.button, event);
   }
 }
 function cancelNative() {
@@ -274,7 +275,10 @@ const nativePen = useSketchPen(surface, () => props.panel,
     mode: () => {
       const pen = verifiedPen.value;
       if (!pen) return;
-      const buttons = buttonSlots.filter(slot => bindingEnabled(penBindings.value[slot])).map(slot => pen.buttons[slot]);
+      const buttons = pen.buttons.filter((_, slot) => {
+        const binding = penBindings.value[slot];
+        return binding && bindingEnabled(binding);
+      });
       if (buttons.length) return { mode: "bound", source: pen.source, buttons };
     },
     receive: sideEvent,

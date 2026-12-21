@@ -197,6 +197,15 @@ impl Route {
                 DeviceToolType::Pen => source == InputSource::Eraser,
                 _ => return Propagation::Proceed,
             };
+            if eraser
+                && matches!(self.side.mode, Some(SideMode::Detect))
+                && event.is_pointer_emulated()
+            {
+                return Propagation::Proceed;
+            }
+            if self.side.invalidate_on_tip(event.is_pointer_emulated()) {
+                self.cancel_side();
+            }
             // A genuine press starts a new contact even if GTK missed the
             // previous lift. Double/triple press companions follow ownership below.
             self.cancel_contact();
@@ -234,6 +243,9 @@ impl Route {
             if kind == ButtonRelease {
                 let canceled = contact.canceled;
                 self.contact = None;
+                if self.side.invalidate_on_tip(event.is_pointer_emulated()) {
+                    self.cancel_side();
+                }
                 if !canceled {
                     self.send(PenEvent::Up);
                 }
