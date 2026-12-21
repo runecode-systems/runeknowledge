@@ -195,3 +195,49 @@ fn rejects_changed_bytes_replaced_note_and_detached_parent() {
     assert!(fixture.root.join("Moved").join(asset).exists());
     assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
 }
+
+#[test]
+fn validates_shared_painted_svg_and_publishes_it_byte_for_byte() {
+    let ink = include_str!("../../../desktop/tests/fixtures/everyday-ink/mixed.svg");
+    assert!(svg::valid(ink));
+    assert!(svg::valid(include_str!(
+        "../../../desktop/tests/fixtures/everyday-ink/legacy.svg"
+    )));
+    for (from, to) in [
+        (
+            "fill=\"#f5c744\"",
+            "fill=\"url(https://example.invalid/paint)\"",
+        ),
+        ("opacity=\"0.32\"", "opacity=\"0.31\""),
+        ("500,600,180", "500,600,181"),
+        ("\"#f5c744\",180,32", "\"#F5C744\",180,32"),
+        ("9600,6000,987", "9601,6000,987"),
+        ("9600,6000,987", "9600,6000,988"),
+        ("M41.000 60.000", "M42.000 60.000"),
+        ("width=\"960\"", "width=\"961\""),
+        (
+            "clipPathUnits=\"userSpaceOnUse\"",
+            "clipPathUnits=\"objectBoundingBox\"",
+        ),
+        (" clip-path=\"url(#runeknowledge-ink-paper)\"", ""),
+        (
+            "url(#runeknowledge-ink-paper)",
+            "url(https://example.invalid/ink.svg#paper)",
+        ),
+        ("<path", "<path onclick=\"run()\""),
+    ] {
+        assert!(ink.contains(from));
+        assert!(!svg::valid(&ink.replacen(from, to, 1)), "{to:?}");
+    }
+    let (fixture, note) = fixture();
+    let asset = note.publish_sketch(ink).unwrap();
+    assert_eq!(
+        fs::read(fixture.root.join("Field").join(&asset)).unwrap(),
+        ink.as_bytes()
+    );
+    assert_eq!(note.read_sketch(&asset).unwrap(), ink);
+    assert_eq!(
+        fs::read(fixture.root.join(NOTE)).unwrap(),
+        SOURCE.as_bytes()
+    );
+}

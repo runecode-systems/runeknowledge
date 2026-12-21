@@ -6,7 +6,7 @@ mod svg;
 use super::*;
 
 impl EditableSource {
-    /// Publish a prototype SVG beside this verified note, using a generated filename.
+    /// Publish a canonical Ink SVG beside this verified note, using a generated filename.
     pub fn publish_sketch(&self, svg: &str) -> Result<String, Error> {
         validate_svg(svg)?;
         let asset = platform::generated_asset()?;
@@ -14,7 +14,7 @@ impl EditableSource {
         Ok(asset)
     }
 
-    /// Read a generated-name prototype SVG beside this verified note.
+    /// Read a generated-name Ink SVG beside this verified note.
     pub fn read_sketch(&self, asset: &str) -> Result<String, Error> {
         let name = asset_name(asset)?;
         self.check_sketch_base()?;

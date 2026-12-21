@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { decode, encode, HEIGHT, WIDTH, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, sample, Sketch, strokePath, toolFor } from "../src/sketch-ink.ts";
+import { HEIGHT, WIDTH, MAX_BYTES, MAX_POINTS, MAX_TOTAL_POINTS, runsOf, sample, Sketch, strokePath, toolFor } from "../src/sketch-ink.ts";
+import { decode, encode } from "../src/sketch-svg.ts";
 import { startInkBox } from "../src/ink-window.ts";
 import { inkReferences, isSketchAsset, sketchAt, sketchReference, validInkTitle } from "../src/sketch-reference.ts";
 import { editInput, editableNote, editorKey, mount, splitChoice } from "./renderer-harness.mjs";
@@ -9,6 +10,8 @@ import { editInput, editableNote, editorKey, mount, splitChoice } from "./render
 const oldAsset = "rkn-sketch-" + "a".repeat(32) + ".svg";
 const newAsset = "rkn-sketch-" + "b".repeat(32) + ".svg";
 const ink = encode([[sample(10, 20, 0.4), sample(20, 25, 0.6)]]);
+const decodeRuns = source => decode(source).flatMap(runsOf);
+const paintedInk = encode([["#182525", 30, 100, [decode(ink)[0]]]]);
 const range = (start, end = start) => ({ start, end, direction: "none", scroll: 0 });
 
 function takeCall(ui, command) {
@@ -55,7 +58,7 @@ test("note Save button and capture shortcut preserve unpublished ink until it is
 
   ui.button("Add to note").props.onClick();
   const publication = takeCall(ui, "publish_sketch");
-  assert.deepEqual(decode(publication.args.svg), [[sample(10, 20, 0.4)]]);
+  assert.deepEqual(decodeRuns(publication.args.svg), [[sample(10, 20, 0.4)]]);
   await ui.dispatch("keydown", shortcut);
   assert.equal(ui.calls.length, 0);
   publication.resolve({ asset: newAsset });
@@ -137,7 +140,7 @@ test("sketch gesture history preserves an interrupted stroke and groups an erase
   assert.ok(sketch.begin(1, "draw", sample(10, 20, 0)));
   sketch.move(1, sample(20, 25, 0));
   assert.ok(sketch.finish(1));
-  assert.equal(sketch.strokes[0].length, 2);
+  assert.equal(runsOf(sketch.strokes[0])[0].length, 2);
   assert.ok(sketch.begin(2, "erase", sample(0, 22, 0)));
   sketch.move(2, sample(30, 22, 0));
   sketch.finish(2);
@@ -179,7 +182,7 @@ test("new sketch publishes visible pen work as one source transaction before exp
   assert.ok(ui.nodes().some(node => node.text === "Input canceled. Visible edits kept."));
   ui.button("Add to note").props.onClick();
   const call = takeCall(ui, "publish_sketch");
-  assert.deepEqual(call.args, { session: "1", path: "A.md", revision: "first", svg: ink });
+  assert.deepEqual(call.args, { session: "1", path: "A.md", revision: "first", svg: paintedInk });
   call.resolve({ asset: newAsset });
   await new Promise(setImmediate);
   const inserted = "before " + sketchReference(newAsset) + "after";
@@ -236,7 +239,7 @@ test("confirmed close cancellation preserves unfinished ink for publication", as
   assert.equal(publish.props["aria-disabled"], false);
   publish.props.onClick();
   const publication = takeCall(ui, "publish_sketch");
-  assert.deepEqual(publication.args, { session: "1", path: "A.md", revision: "first", svg: ink });
+  assert.deepEqual(publication.args, { session: "1", path: "A.md", revision: "first", svg: paintedInk });
   publication.resolve({ asset: newAsset });
   await new Promise(setImmediate);
   assert.equal(field.value, "Ori" + sketchReference(newAsset) + "ginal");
@@ -272,7 +275,7 @@ test("mouse-classified input gets a hint in Pen only and inks after selecting fi
   svg.props.onPointerup(release);
   ui.button("Add to note").props.onClick();
   assert.equal(takeCall(ui, "publish_sketch").args.svg,
-    encode([[sample(10, 20, null), sample(20, 25, null)]]));
+    encode([["#182525", 30, 100, [[sample(10, 20, null), sample(20, 25, null)]]]]));
 });
 
 for (const interruption of ["panel departure", "window blur"]) {
@@ -806,16 +809,74 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   await nextTick();
   assert.equal(svg.children.filter(path => path.props.d).length, 0);
 
-  // Native reentry can start while keyboard focus is still on the source.
+  const summary = ui.nodes().find(node => node.tag === "summary" && node.parent.props.class === "ink-palette");
+  const togglePalette = () => summary.props.onClick({ preventDefault() {} });
+  const hex = () => ui.nodes().find(node => node.props.class === "ink-hex");
+  togglePalette();
+  const pause = takeCall(ui, "set_sketch_pen");
+  assert.ok(pause.args.generation > initial.generation);
+  assert.deepEqual(Object.keys(pause.args), ["generation"]);
+  initial.send("down", point(100, 80, 1));
+  initial.send("up");
+  await ui.frame();
+  assert.equal(hex(), undefined);
+  assert.equal(svg.children.some(path => path.props.d), false);
+  pause.resolve();
+  await new Promise(setImmediate);
+  hex().props.onInput({ target: { value: "#a1b2c3" } });
+  await ui.dispatch("resize");
+  assert.equal(hex().props.value, "#a1b2c3");
+  assert.equal(ui.calls.length, 0);
+  hex().props.onInput({ target: { value: "#182525" } });
+  async function escapeFrom(control, pausedGeneration) {
+    control.focus();
+    assert.equal(ui.focused, control);
+    const escape = { key: "Escape", target: control,
+      stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
+    for (let target = control; target && !escape.stopped; target = target.parent) {
+      escape.currentTarget = target;
+      target.props?.onKeydown?.(escape);
+    }
+    assert.equal(escape.stopped, true);
+    assert.equal(escape.prevented, true);
+    assert.equal(ui.focused, summary);
+    assert.equal(ui.calls.length, 0);
+    await new Promise(setImmediate);
+    assert.equal(hex(), undefined);
+    assert.equal(svg.isConnected, true);
+    assert.ok(arm().generation > pausedGeneration);
+  }
+  const pin = ui.nodes().find(node => node.props["aria-label"]?.startsWith("Pinned color 1,"));
+  await escapeFrom(pin, pause.args.generation);
+  const width = ui.nodes().find(node => node.props["aria-valuetext"] === "3 px");
+  const grip = ui.nodes().find(node => node.props.class === "floating-panel-grip");
+  for (const sibling of [width, grip]) {
+    togglePalette();
+    const pause = takeCall(ui, "set_sketch_pen");
+    pause.resolve();
+    await new Promise(setImmediate);
+    assert.ok(hex());
+    await escapeFrom(sibling, pause.args.generation);
+  }
+
+  togglePalette();
+  takeCall(ui, "set_sketch_pen").reject("pen_disarm_unconfirmed");
+  await new Promise(setImmediate);
+  assert.equal(hex(), undefined);
+  assert.ok(ui.nodes().some(node => node.text.includes("Try opening Color again.")));
+  const recovered = arm();
+
+  // Native reentry can start after keyboard focus returns to the source.
+  left.focus();
   assert.equal(ui.focused, left);
-  initial.send("down", point(140, 80, 0.4));
+  recovered.send("down", point(140, 80, 0.4));
   await nextTick();
   const ink = () => svg.children.map(path => path.props.d).filter(Boolean);
   const beforeDeparture = ink();
   assert.equal(beforeDeparture.length, 1);
   right.focus();
-  initial.send("move", point(300, 80, 1));
-  initial.send("up");
+  recovered.send("move", point(300, 80, 1));
+  recovered.send("up");
   await ui.frame();
   assert.deepEqual(ink(), beforeDeparture);
   assert.equal(ui.calls.length, 0);
@@ -824,8 +885,8 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   await nextTick();
   assert.deepEqual(ink(), []);
   assert.equal(undo.props.disabled, true);
-  initial.send("down", point(150, 80, 0.5));
-  initial.send("up");
+  recovered.send("down", point(150, 80, 0.5));
+  recovered.send("up");
   await nextTick();
   assert.equal(ink().length, 1);
   undo.props.onClick();
@@ -833,7 +894,7 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
 
   // Layout can shift before a refresh frame or a scroll/resize event.
   offset = 12;
-  initial.send("down", point(20, 40, 1));
+  recovered.send("down", point(20, 40, 1));
   const first = arm();
   assert.ok(!svg.children.some(path => path.props.d));
   for (const pointerType of ["mouse", "touch", "pen"]) {
@@ -864,13 +925,13 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
     strokePath([sample(8, 20, 0.2), sample(18, 20, 0.4)]),
     strokePath([sample(158, 20, 0.7), sample(168, 20, 0.9)]),
   ];
-  assert.deepEqual(paths(), separated);
+  assert.deepEqual(paths(), [separated.join("")]);
   ui.button("Undo stroke").props.onClick();
   await nextTick();
   assert.deepEqual(paths(), []);
   ui.button("Redo stroke").props.onClick();
   await nextTick();
-  assert.deepEqual(paths(), separated);
+  assert.deepEqual(paths(), [separated.join("")]);
   ui.button("Undo stroke").props.onClick();
   first.send("down", point(20, 40, 0));
   first.send("move", point(30, 45, 0.5));
@@ -947,6 +1008,9 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   returned.send("down", point(100, 100, 0.7));
   returned.send("move", point(110, 105, 0.8));
   returned.send("up");
+  returned.send("down", point(120, 100, null));
+  returned.send("move", point(130, 105, null));
+  returned.send("up");
   const mode = ui.nodes().find(node => node.tag === "select" && node.props.value === "pen");
   mode.props.onChange({ target: { value: "mouse" } });
   disarm(returned.generation);
@@ -961,8 +1025,8 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   const publish = takeCall(ui, "publish_sketch");
   await nextTick();
   disarm(beforePublish.generation);
-  const strokes = decode(publish.args.svg);
-  assert.deepEqual(strokes.map(stroke => stroke.map(point => point[2])), [[14, 44, 68], [40], [20], [56, 62], [30]]);
+  const strokes = decodeRuns(publish.args.svg);
+  assert.deepEqual(strokes.map(stroke => stroke.map(point => point[2])), [[14, 44, 68], [40], [20], [56, 62], [30, 30], [30]]);
   assert.deepEqual(strokes[3].map(point => point.slice(0, 2)), [[850, 800], [950, 850]]);
   assert.deepEqual(strokes[0].map(point => point.slice(0, 2)), [[80, 200], [180, 250], [280, 300]]);
   publish.resolve({ asset: newAsset });
@@ -1075,7 +1139,7 @@ test("ink paper and pointer starts use the same viewBox edges", async t => {
   assert.equal(stoppedDrag, true);
 
   ui.button("Add to note").props.onClick();
-  assert.deepEqual(decode(takeCall(ui, "publish_sketch").args.svg).map(stroke => stroke[0]),
+  assert.deepEqual(decodeRuns(takeCall(ui, "publish_sketch").args.svg).map(stroke => stroke[0]),
     [[1, 1], [WIDTH - 1, 1], [1, HEIGHT - 1], [WIDTH - 1, HEIGHT - 1]].map(([x, y]) => sample(x, y, .4)));
 });
 
@@ -1110,10 +1174,10 @@ test("captured DOM pen pauses outside and erases only the visible portions of th
   assert.deepEqual(paths().map(path => path.props.d), [strokePath([sample(200, 40, .4)])]);
   ui.button("Undo stroke").props.onClick();
   await nextTick();
-  assert.equal(paths().length, 3);
+  assert.equal(paths().length, 2);
   assert.ok(paths().every(path => /^url\(#.+\)$/.test(path.props["clip-path"])));
   ui.button("Add to note").props.onClick();
-  assert.deepEqual(decode(takeCall(ui, "publish_sketch").args.svg), [
+  assert.deepEqual(decodeRuns(takeCall(ui, "publish_sketch").args.svg), [
     [sample(200, 40, .4)],
     [sample(10, 40, .4), sample(20, 40, .4)],
     [sample(390, 40, .7), sample(400, 40, .8)],
@@ -1133,7 +1197,7 @@ test("lifting inside does not restart a pen segment that left the paper", async 
   svg.props.onPointerup({ ...pen, clientX: 300, pressure: 0, buttons: 0 });
   assert.equal(svg.hasPointerCapture(1), false);
   ui.button("Add to note").props.onClick();
-  assert.deepEqual(decode(takeCall(ui, "publish_sketch").args.svg), [[sample(10, 30, .4)]]);
+  assert.deepEqual(decodeRuns(takeCall(ui, "publish_sketch").args.svg), [[sample(10, 30, .4)]]);
 });
 
 test("floating Ink keeps the same large opening size across caret positions", () => {

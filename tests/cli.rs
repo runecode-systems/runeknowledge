@@ -320,7 +320,7 @@ fn lists_example_notebook_and_reads_every_path_byte_exactly() {
     let fixture = Fixture::new();
     let examples =
         fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples")).unwrap();
-    let expected = "Inbox.md\nProjects/Atlas/Decisions.md\nProjects/Atlas/Meeting notes.md\nProjects/Atlas/種.md\n";
+    let expected = "Inbox.md\nProjects/Atlas/Decisions.md\nProjects/Atlas/Meeting notes.md\nProjects/Atlas/種.md\nstylus-prototype/README.md\n";
     let output = list(&examples, fixture.scratch());
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, expected.as_bytes());

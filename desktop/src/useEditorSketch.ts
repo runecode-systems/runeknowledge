@@ -2,7 +2,8 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import type { Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { splitsSurrogate, type EditorBinding, type EditorState } from "./markdown-edit";
-import { encode, type Stroke } from "./sketch-ink";
+import { encode } from "./sketch-svg";
+import type { Stroke } from "./sketch-ink";
 import { readInk } from "./read-ink";
 import { textareaInkAnchor } from "./ink-window";
 import { inkPlacementLines, placementProblem, type InkPosition } from "./ink-placement";

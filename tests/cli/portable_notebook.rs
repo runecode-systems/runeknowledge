@@ -48,7 +48,7 @@ fn portable_notebook_fresh_copy() {
     assert_eq!(inventory(&copy.root), copy_before);
     assert_eq!(
         stdout(list(&examples, original.scratch())),
-        "Inbox.md\nProjects/Atlas/Decisions.md\nProjects/Atlas/Meeting notes.md\nProjects/Atlas/種.md\n"
+        "Inbox.md\nProjects/Atlas/Decisions.md\nProjects/Atlas/Meeting notes.md\nProjects/Atlas/種.md\nstylus-prototype/README.md\n"
             .as_bytes()
     );
     assert_eq!(inventory(&examples), project_before);

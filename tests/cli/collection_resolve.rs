@@ -129,7 +129,7 @@ mod supported {
         assert_eq!(inventory(&source), original);
         let listing = list(&examples, a.scratch());
         assert!(listing.status.success(), "{listing:?}");
-        assert_eq!(listing.stdout, "Inbox.md\nProjects/Atlas/Decisions.md\nProjects/Atlas/Meeting notes.md\nProjects/Atlas/種.md\n".as_bytes());
+        assert_eq!(listing.stdout, "Inbox.md\nProjects/Atlas/Decisions.md\nProjects/Atlas/Meeting notes.md\nProjects/Atlas/種.md\nstylus-prototype/README.md\n".as_bytes());
     }
 
     #[test]

@@ -1,4 +1,6 @@
-//! Syntax accepted from the stylus prototype's encode().
+//! The legacy stylus format and the canonical painted Ink format.
+
+mod painted;
 
 pub(super) const OPEN: &str = concat!(
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 960 600\" fill=\"#182525\">\n",
@@ -10,7 +12,12 @@ const MAX_TOTAL_POINTS: usize = 8192;
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) fn valid(source: &str) -> bool {
-    source.len() <= MAX_BYTES && parse(source).is_some()
+    source.len() <= MAX_BYTES
+        && if source.starts_with(painted::OPEN) {
+            painted::parse(source).is_some()
+        } else {
+            parse(source).is_some()
+        }
 }
 
 fn parse(source: &str) -> Option<()> {
