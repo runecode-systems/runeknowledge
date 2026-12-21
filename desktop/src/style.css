@@ -486,7 +486,7 @@ mark {
 .ink-width input { inline-size: 5.5rem; }
 .ink-width output { inline-size: 6ch; font-variant-numeric: tabular-nums; }
 
-.ink-palette summary {
+.ink-palette > summary {
   display: flex;
   align-items: center;
   gap: .35rem;
@@ -494,7 +494,7 @@ mark {
   padding-inline: .45rem;
   cursor: pointer;
 }
-.ink-palette summary::-webkit-details-marker { display: none; }
+.ink-palette > summary::-webkit-details-marker { display: none; }
 .ink-palette-panel {
   position: absolute;
   z-index: 1;
@@ -502,14 +502,45 @@ mark {
   inset-inline-start: 0;
   display: grid;
   gap: .5rem;
-  inline-size: min(21rem, 65vw);
+  inline-size: min(19rem, 100%);
   padding: .6rem;
   color: var(--text);
   background: var(--surface-inset);
   border: 1px solid var(--border);
   border-radius: .35rem;
 }
-.ink-hex { inline-size: 7ch; font: inherit; }
+.ink-color-fields { display: grid; gap: .3rem; }
+.ink-hex {
+  inline-size: 12ch;
+  max-inline-size: 100%;
+  min-block-size: 2rem;
+  padding-inline: .4rem;
+  font: inherit;
+  font-family: monospace;
+  color: var(--text);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+}
+.ink-color-channel {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  align-items: center;
+  gap: .4rem;
+}
+.ink-color-channel input { inline-size: 100%; margin: 0; accent-color: var(--selection-marker); }
+.ink-stroke-sample { font-size: .875rem; }
+.ink-stroke-sample svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 3.25rem;
+  background: var(--surface-sketch);
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+}
+.ink-sample-mark { fill: none; stroke-width: 2; }
+.ink-pin-editor > summary { cursor: pointer; }
+.ink-pin-editor > div { margin-block-start: .4rem; }
 .floating-panel button.ink-swatch { padding: .25rem; min-inline-size: 2rem; }
 .ink-color-dot {
   display: inline-block;

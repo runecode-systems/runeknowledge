@@ -286,10 +286,11 @@ const rail = ref<HTMLElement | null>(null);
 const railSlot = ref<HTMLElement | null>(null);
 const floatingPalette = ref<{ left: string; top: string; maxWidth: string; maxHeight: string }>();
 const slotHeight = ref<string>();
+const palette = ref<InstanceType<typeof InkPalette> | null>(null);
 const paletteUnavailable = "Couldn’t pause native pen input. Try opening Color again.";
 let paletteOpening: Promise<boolean> | undefined;
 
-async function closePalette(restoreFocus = false) {
+async function closePalette() {
   paletteOpen.value = false;
   floatingPalette.value = undefined;
   slotHeight.value = undefined;
@@ -298,7 +299,6 @@ async function closePalette(restoreFocus = false) {
   // Hide the controls before GTK can claim their screen area again.
   if (!paletteOpening && !paletteOpen.value) {
     nativePen?.resume();
-    if (restoreFocus) rail.value?.focus({ preventScroll: true });
   }
 }
 
@@ -316,7 +316,8 @@ function dismissOnScroll(event: Event) {
 
 function dismissPalette() {
   if (!paletteOpen.value && !paletteOpening) return false;
-  void closePalette(true);
+  void closePalette();
+  palette.value?.focusColor();
   return true;
 }
 
@@ -406,8 +407,7 @@ function toolShortcut(event: KeyboardEvent) {
   if (key === "p") {
     event.preventDefault();
     if (event.repeat) return;
-    if (paletteOpen.value || paletteOpening) void closePalette(true);
-    else {
+    if (!dismissPalette()) {
       const paper = surface.value && geometry(surface.value)?.bounds;
       if (paper) void openPalette({ x: paper.left, y: paper.top });
     }
@@ -467,7 +467,7 @@ function publish(event: MouseEvent) {
         :aria-valuetext="`${width / 10} px`" @input="changeWidth" />
       <output>{{ width / 10 }} px</output>
     </label>
-    <InkPalette :open="paletteOpen" @toggle="togglePalette" />
+    <InkPalette ref="palette" :open="paletteOpen" :mode="mode" @toggle="togglePalette" />
   </fieldset>
   </div>
   <svg ref="surface" class="sketch-surface" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
