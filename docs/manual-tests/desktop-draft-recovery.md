@@ -12,7 +12,7 @@ Open a listed note in RuneKnowledge and record its original bytes.
    on-disk bytes only change after **Save**. After Save and refresh, reopen
    the note and confirm the recovery offer is gone.
 3. Repeat the edit and quit. Modify the same note externally before reopening.
-   Choose **Recover draft** and verify that the draft and current on-disk
+   Choose **Review both versions** and verify that the draft and current on-disk
    source are available for comparison. Save is disabled. Discard the draft
    and verify the external change remains.
 4. Leave an acknowledged draft, quit, and open a separate copy of the

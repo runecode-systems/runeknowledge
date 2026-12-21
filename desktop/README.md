@@ -117,8 +117,9 @@ still on disk. The draft remains available to copy.
 
 The editor checkpoints committed edits, including Undo and Redo, in local
 draft recovery storage. When reopening a note with a stored draft, choose
-**Recover draft** or **Discard saved draft**. A changed original opens a
-copyable comparison with Save disabled. See the
+**Recover draft** if the original still matches. If the original changed,
+choose **Review both versions** to open a copyable comparison with Save
+disabled. **Discard saved draft** is available in either case. See the
 [draft recovery walkthrough and storage details](../docs/manual-tests/desktop-draft-recovery.md).
 
 Use stable, trusted local folders with cooperative writers. Desktop saves share
