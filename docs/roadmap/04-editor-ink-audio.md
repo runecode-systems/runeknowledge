@@ -40,6 +40,18 @@ Follow the evidence. Sketch a state diagram while recording. Select the sketch t
 | Interrupt | On cancellation, lost pointer capture, sleep or rotation, close the active stroke without inventing a connecting line. Preserve a recoverable draft and disclose interruption. |
 | Commit | Write a distinct SVG revision before switching the Markdown reference. Confirm the originating anchor even when focus has changed. |
 
+### Stylus button configuration
+
+Keep the initial Settings → Ink experience small. Detect each independently reported programmable side switch by pressing and releasing once in hover, then once with the tip held against the test area. When one switch qualifies, offer **Save one button**; checking a distinct second switch is optional. Assign **Tap** and **Hold** from simple action selectors after detection, not by requiring the user to demonstrate each gesture. On the one-switch setup, default Tap to Toggle Pen / Highlighter and Hold to Open tool and color palette. Retain the native eraser switch or eraser end and the visible controls. Preserve the selected actions by verified switch identity; qualify persistence and safe reactivation after restart before claiming transparent continuity across sessions.
+
+### Advanced stylus gestures (later candidate)
+
+Once the basic interaction and persistence are reliable, expose an optional **Advanced** section rather than making detection more complicated. Let power users manage multiple named shortcuts for supported RuneKnowledge commands and bind each to a distinguishable gesture. Explore double-tap, sequences of short presses and holds, and combinations of two independently detected switches, especially hover-only sequences that can invoke commands without drawing. Do not assume every pen or platform reports all of those events. Unsupported or ambiguous gestures must remain unavailable with a useful explanation; native erase and ordinary writing must continue working.
+
+Use a simple gesture recorder and a human-readable summary, with an explicit preview, conflict warning, reset and remove controls. Never silently replace a binding or execute a command while learning a gesture. Prefer responsive one-press behavior; avoid adding delay to normal Tap or Hold merely to recognize an advanced sequence. A Hold must not also trigger Tap on release. Cancel or lose proximity/focus without replaying an action; keep commands scoped to the owning Ink panel, including split notes. Initial command bindings should use a supported in-app action list, not arbitrary shell commands or hidden system shortcuts. Preserve accessible onscreen and keyboard equivalents, pressure fidelity and platform-independent drawing logic.
+
+These are future UX candidates, not features implemented or promised for a particular release. Qualify supported gesture combinations on representative touchscreen pens and screenless tablets, with the platform input adapter responsible for capability reporting.
+
 ## SVG interoperability
 
 Produce a self-contained image with rendered vector paths. Store only bounded optional metadata needed to edit stroke groups, pressure or timing. A standard viewer must show the drawing without external resources. With unknown or missing editing metadata, show a safe static view and offer editing a new copy. Never reconstruct and overwrite the original silently.

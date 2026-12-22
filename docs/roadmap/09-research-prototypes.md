@@ -40,6 +40,8 @@ Build a short mixed note in Tauri with CodeMirror decorations and an active Canv
 
 [Ink and pen controls](04-editor-ink-audio.md#ink-i1)
 
+Qualify the one-switch and two-switch setup on separately supported device/OS combinations. For optional advanced gestures, compare setup completion, conflicting gesture detection, hover-only recognition, false triggers during handwriting, cancellation and time-to-ordinary-Tap/Hold against the simple defaults. Verify native erase, pressure, visible controls, restart behavior and split-pane ownership remain intact. Do not treat a mouse-emulated switch as proof of native pen support. [Advanced stylus gestures](04-editor-ink-audio.md#advanced-stylus-gestures-later-candidate)
+
 If a tested platform drops input or exceeds the [performance targets](08-delivery-verification.md#performance-budgets), isolate event delivery from rendering and storage. Compare a native drawing surface and a minimal Rust UI using GPUI or Slint before considering a full UI change. Require evidence that text selection, IME, accessibility and ordinary Markdown editing survive the change.
 
 ### P2 Choose one mobile client
