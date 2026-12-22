@@ -16,17 +16,22 @@ async function acknowledge(request: Promise<string>) {
   }
 }
 
-async function mutateDraft(note: Note, revision: string, token: string, source: string | null) {
+async function mutateDraft(note: Note, revision: string, token: string, source: string | null,
+  isCurrent: () => boolean) {
+  const dispatch = () => {
+    if (!isCurrent()) throw new Error("Draft ownership ended");
+    return acknowledge(updateDraft(note, revision, token, source));
+  };
   for (const delay of [25, 75, 150]) {
     try {
-      return await acknowledge(updateDraft(note, revision, token, source));
+      return await dispatch();
     } catch (error) {
       // Native Busy means the store lock was refused before any mutation.
-      if (error !== "draft_busy") throw error;
+      if (error !== "draft_busy" || !isCurrent()) throw error;
       await new Promise<void>(resolve => setTimeout(resolve, delay));
     }
   }
-  return acknowledge(updateDraft(note, revision, token, source));
+  return dispatch();
 }
 
 export function draftCheckpoint(note: Note) {
@@ -43,19 +48,24 @@ export function draftCheckpoint(note: Note) {
   let wanted: string | undefined;
   let worker: Promise<void> | undefined;
   let attempted = false;
+  let retired = false;
+  const isCurrent = () => !retired;
 
   async function flush(revision: string) {
     try {
-      if (token === undefined) return;
+      if (retired || token === undefined) return;
       while (wanted !== undefined && wanted !== state.acknowledged) {
         attempted = true;
         const source = wanted;
-        token = await mutateDraft(note, revision, token, source);
+        const acknowledged = await mutateDraft(note, revision, token, source, isCurrent);
+        // Native may finish a dispatched write after its renderer owner is gone.
+        if (retired) return;
+        token = acknowledged;
         state.acknowledged = source;
         state.closeRevision = revision;
       }
     } catch (error) {
-      state.failure = error === "draft_busy" ? "busy" : "unconfirmed";
+      if (!retired) state.failure = error === "draft_busy" ? "busy" : "unconfirmed";
     } finally {
       worker = undefined;
       state.pending = false;
@@ -64,10 +74,17 @@ export function draftCheckpoint(note: Note) {
 
   return {
     state,
+    retire() {
+      if (retired) return;
+      retired = true;
+      wanted = undefined;
+      state.writeRevision = undefined;
+      state.closeRevision = undefined;
+    },
     get touched() { return attempted || wanted !== undefined || state.acknowledged !== undefined; },
     checkpoint(source: string | null) {
       const revision = state.writeRevision;
-      if (revision === undefined || state.failure === "unconfirmed" || source === null) return;
+      if (retired || revision === undefined || state.failure === "unconfirmed" || source === null) return;
       state.failure = undefined;
       wanted = source;
       if (worker || wanted === state.acknowledged) return;
@@ -78,11 +95,12 @@ export function draftCheckpoint(note: Note) {
     async settle() { await worker; },
     closeCheckpoint(source: string | null) {
       const revision = state.closeRevision;
-      if (source === null || state.pending || state.failure || source !== state.acknowledged
+      if (retired || source === null || state.pending || state.failure || source !== state.acknowledged
         || revision === undefined || token === undefined) return;
       return { session: note.session, path: note.path, revision, token, source };
     },
     revalidate(latest?: Note) {
+      if (retired) return;
       state.writeRevision = undefined;
       state.closeRevision = undefined;
       const verified = latest?.recovery;
@@ -104,23 +122,25 @@ export function draftCheckpoint(note: Note) {
     },
     async remove(latest: Note) {
       await worker;
+      if (retired) throw new Error("Draft ownership ended");
       if (!attempted && state.acknowledged === undefined) return latest;
       if (latest.recovery?.status !== "ready" || token === undefined) throw new Error("Draft identity unavailable");
       const revision = latest.recovery.revision;
       try {
-        const absent = await mutateDraft(latest, revision, token, null);
+        const absent = await mutateDraft(latest, revision, token, null, isCurrent);
+        if (retired) throw new Error("Draft ownership ended");
         return { ...latest, recovery: { status: "ready" as const, revision, token: absent, draft: null } };
       } catch (error) {
-        if (error !== "draft_busy") state.failure = "unconfirmed";
+        if (!retired && error !== "draft_busy") state.failure = "unconfirmed";
         throw error;
       }
     },
   };
 }
 
-export async function discardOfferedDraft(note: Note): Promise<Note> {
+export async function discardOfferedDraft(note: Note, isCurrent: () => boolean): Promise<Note> {
   const recovery = note.recovery;
   if (recovery?.status !== "ready" || !recovery.draft) return note;
-  const token = await mutateDraft(note, recovery.revision, recovery.token, null);
+  const token = await mutateDraft(note, recovery.revision, recovery.token, null, isCurrent);
   return { ...note, recovery: { ...recovery, token, draft: null } };
 }

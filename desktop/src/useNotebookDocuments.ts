@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { computed, ref, shallowReactive, type Ref } from "vue";
+import { computed, onBeforeUnmount, ref, shallowReactive, type Ref } from "vue";
 import { discardOfferedDraft, draftCheckpoint } from "./draft-recovery";
 import type { EditorBinding, EditorSelection } from "./markdown-edit";
 import { readNote, saveNote, type Note } from "./notebook";
@@ -80,11 +80,24 @@ export function useNotebookDocuments(
   const besideDocument = computed(() => besidePath.value === null ? undefined : documents.get(besidePath.value));
 
   function findDocument(path: string) { return documents.get(path); }
-  function removeDocument(path: string) { documents.delete(path); }
-  function resetDocuments() { documents.clear(); }
+  function removeDocument(path: string) {
+    documents.get(path)?.checkpoint?.retire();
+    documents.delete(path);
+  }
+
+  function resetDocuments() {
+    for (const doc of documents.values()) doc.checkpoint?.retire();
+    documents.clear();
+  }
+  onBeforeUnmount(resetDocuments);
+
+  function ownsDraft(doc: EditorDocument, current: Draft) {
+    return documents.get(current.path) === doc && doc.draft === current;
+  }
 
   function invalidateDocuments() {
     for (const [path, doc] of documents) {
+      doc.checkpoint?.retire();
       if (!doc.draft) {
         documents.delete(path);
         continue;
@@ -202,7 +215,7 @@ export function useNotebookDocuments(
   }
 
   function recordCheckpoint(doc: EditorDocument, text = doc.text) {
-    if (!doc.draft || doc.draft.result === "comparison" || doc.composing) return;
+    if (!doc.draft || doc.draft.result === "comparison" || doc.draft.result === "invalidated" || doc.composing) return;
     const source = exactSource(doc.draft.format, text);
     if (source !== doc.draft.original || doc.checkpoint?.touched) doc.checkpoint?.checkpoint(source);
   }
@@ -248,15 +261,16 @@ export function useNotebookDocuments(
   async function discardRecovery(doc: EditorDocument) {
     const current = doc.note;
     if (!current || doc.draft || doc.recovering) return;
+    const isCurrent = () => documents.get(current.path) === doc && doc.note === current;
     doc.recovering = true;
     try {
-      const updated = await discardOfferedDraft(current);
-      if (documents.get(current.path) === doc && doc.note === current) {
+      const updated = await discardOfferedDraft(current, isCurrent);
+      if (isCurrent()) {
         doc.note = updated;
         doc.status = "Local recovery draft discarded.";
       }
     } catch {
-      if (documents.get(current.path) === doc && doc.note === current) {
+      if (isCurrent()) {
         doc.status = "Could not confirm discard. The recovery draft is still shown.";
       }
     } finally {
@@ -305,6 +319,7 @@ export function useNotebookDocuments(
   const besideBinding = computed(() => bindEditor(besideDocument.value, true));
 
   function finishEdit(doc: EditorDocument, message: string) {
+    doc.checkpoint?.retire();
     doc.draft = null;
     doc.checkpoint = undefined;
     doc.discardUnconfirmed = false;
@@ -320,7 +335,12 @@ export function useNotebookDocuments(
 
   async function discard(doc: EditorDocument) {
     const current = doc.draft;
-    if (!current || doc.saving || doc.recovering || doc.composing) return;
+    if (!current || !ownsDraft(doc, current) || doc.saving || doc.recovering || doc.composing) return;
+    if (current.result === "invalidated") {
+      // Dismiss the renderer copy while preserving any native recovery record.
+      finishDiscard(doc, current, "");
+      return;
+    }
     let latest = doc.external ?? doc.note;
     if (doc.checkpoint?.touched) {
       doc.recovering = true;
@@ -329,14 +349,14 @@ export function useNotebookDocuments(
         // was lost. Reread for authorization, keeping our checkpoint token.
         if (doc.discardUnconfirmed || (current.result && current.result !== "comparison")) {
           latest = await rereadForDiscard(current);
-          if (doc.draft !== current) return;
+          if (!ownsDraft(doc, current)) return;
         }
         if (!latest) throw new Error("Missing draft identity");
         const updated = await doc.checkpoint.remove(latest);
-        if (doc.draft !== current) return;
+        if (!ownsDraft(doc, current)) return;
         doc.note = updated;
       } catch {
-        if (doc.draft !== current) return;
+        if (!ownsDraft(doc, current)) return;
         doc.discardUnconfirmed = true;
         doc.status = "Could not confirm discard. Copy any edits you need before closing the editor.";
         return;
@@ -357,11 +377,11 @@ export function useNotebookDocuments(
 
   async function closeAfterUnconfirmedDiscard(doc: EditorDocument) {
     const current = doc.draft;
-    if (!current || !doc.discardUnconfirmed || busy(doc)) return;
+    if (!current || !ownsDraft(doc, current) || !doc.discardUnconfirmed || busy(doc)) return;
     doc.recovering = true;
     try {
       const latest = await rereadForDiscard(current).catch(() => null);
-      if (doc.draft !== current) return;
+      if (!ownsDraft(doc, current)) return;
       doc.note = latest;
       finishDiscard(doc, current, "Editor closed. Local recovery cleanup could not be confirmed.");
     } finally {
@@ -373,7 +393,7 @@ export function useNotebookDocuments(
     const invalidated = current.result === "invalidated" || doc.draft?.result === "invalidated";
     finishEdit(doc, message);
     if (invalidated) {
-      documents.delete(current.path);
+      removeDocument(current.path);
       void workspace.invalidateNotebook();
     } else if (!doc.note) {
       workspace.reopenAfterDiscard(doc, current.path);
@@ -382,7 +402,8 @@ export function useNotebookDocuments(
 
   async function save(doc: EditorDocument) {
     const current = doc.draft;
-    if (closePending.value || !current || current.result || doc.saving || doc.recovering || doc.composing) return;
+    if (closePending.value || !current || !ownsDraft(doc, current) || current.result
+      || doc.saving || doc.recovering || doc.composing) return;
     const submitted = draftSource(doc);
     if (submitted === null) {
       doc.status = "The draft contains an incomplete Unicode character. Correct it before saving.";
@@ -394,7 +415,7 @@ export function useNotebookDocuments(
     let outcome;
     try {
       if (doc.checkpoint?.state.pending) await doc.checkpoint.settle();
-      if (doc.draft !== current) return;
+      if (!ownsDraft(doc, current)) return;
       const reply = await awaitAcknowledgement(saveNote({ session, path, revision, source: submitted }));
       if (reply.session === session && reply.path === path && reply.revision === revision) {
         outcome = reply.outcome;
@@ -404,7 +425,7 @@ export function useNotebookDocuments(
     } finally {
       doc.saving = false;
     }
-    if (doc.draft !== current) return;
+    if (!ownsDraft(doc, current)) return;
     if (outcome === "unchanged" && !doc.checkpoint?.touched) {
       finishEdit(doc, "Unchanged.");
       return;
@@ -430,13 +451,14 @@ export function useNotebookDocuments(
 
   async function recover(doc: EditorDocument) {
     const current = doc.draft;
-    if (!current?.result || (current.result === "invalidated" || current.result === "comparison") || doc.saving || doc.recovering || doc.composing) return;
+    if (!current?.result || !ownsDraft(doc, current) || current.result === "invalidated"
+      || current.result === "comparison" || doc.saving || doc.recovering || doc.composing) return;
     const { session, path, revision, original, submitted, result } = current;
     const warning = result === "durability" ? "Durability is unconfirmed. " : "";
     doc.recovering = true;
     try {
       const latest = await awaitAcknowledgement(readNote(session, path, workspace.nextReadOrder(), revision));
-      if (doc.draft !== current) return;
+      if (!ownsDraft(doc, current)) return;
       if (latest.session !== session || latest.path !== path) throw new Error("Unexpected note");
       doc.external = latest;
       const checkpoint = doc.checkpoint;
@@ -456,7 +478,7 @@ export function useNotebookDocuments(
         } else if (checkpoint?.touched) {
           message += " The local recovery copy was kept.";
         }
-        if (doc.draft !== current) return;
+        if (!ownsDraft(doc, current)) return;
         doc.note = refreshed;
         finishEdit(doc, message);
       } else if ((result === "unknown" || result === "durability") && latest.content === original
@@ -469,7 +491,7 @@ export function useNotebookDocuments(
         doc.status = warning + "Review the current on-disk source alongside your draft.";
       }
     } catch (error) {
-      if (doc.draft !== current) return;
+      if (!ownsDraft(doc, current)) return;
       doc.checkpoint?.revalidate();
       if (error === "notebook_changed" || error === "inactive_session") {
         doc.draft = { ...current, result: "invalidated" };

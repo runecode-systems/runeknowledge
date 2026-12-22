@@ -670,3 +670,187 @@ test("after bounded Busy retries a new edit can checkpoint with the same token",
   await turn();
   assert.equal(ui.protectClose(), false);
 });
+
+async function editBase(ui, paths) {
+  await reopen(ui, version("fresh", "a0"), "base", "fresh", paths);
+  await ui.button("Edit Source").props.onClick();
+  return field(ui);
+}
+
+function mountWithRetainedBridge(t) {
+  const ui = mount();
+  const { __TAURI_INTERNALS__ } = globalThis.window;
+  let unmounted = false;
+  t.after(() => {
+    if (!unmounted) ui.unmount();
+    delete globalThis.window;
+  });
+  return {
+    ui,
+    unmount() {
+      unmounted = true;
+      ui.unmount();
+      // Late IPC must reach the mock even after the renderer has gone away.
+      globalThis.window = { __TAURI_INTERNALS__ };
+    },
+  };
+}
+
+test("unmount retires a checkpoint queued in the current turn", async t => {
+  const { ui, unmount } = mountWithRetainedBridge(t);
+  const editor = await editBase(ui);
+  editInput(editor, "insertText", "draft", 5);
+  assert.equal(ui.calls.length, 0);
+  unmount();
+  await turn();
+  assert.equal(ui.calls.length, 0);
+});
+
+for (const action of ["Save", "Discard changes"]) {
+  test(`unmount blocks queued checkpoint and waiting ${action} after a late acknowledgement`, async t => {
+    const { ui, unmount } = mountWithRetainedBridge(t);
+    const editor = await editBase(ui);
+    editInput(editor, "insertText", "draft", 5);
+    await turn();
+    const write = command(ui, "update_draft");
+    editInput(editor, "insertText", "draft!", 6);
+    const waiting = ui.button(action).props.onClick();
+    assert.equal(ui.calls.length, 0);
+    unmount();
+    write.resolve("d1");
+    await turn();
+    assert.equal(ui.calls.length, 0);
+    await waiting;
+  });
+}
+
+for (const offeredDraft of [false, true]) {
+  test(`unmount stops Busy backoff for ${offeredDraft ? "recovery deletion" : "checkpoint writes"}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { ui, unmount } = mountWithRetainedBridge(t);
+    if (offeredDraft) {
+      await reopen(ui, version("fresh", "d4", offered()));
+      ui.button("Discard saved draft").props.onClick();
+    } else {
+      const editor = await editBase(ui);
+      editInput(editor, "insertText", "draft", 5);
+    }
+    await turn();
+    command(ui, "update_draft").reject("draft_busy");
+    await turn();
+    assert.equal(ui.calls.length, 0);
+    unmount();
+    t.mock.timers.tick(250);
+    await turn();
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("Notebook invalidation keeps the undone draft copyable and revokes close authorization", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editor = await editBase(ui, ["A.md", "B.md"]);
+  editInput(editor, "insertText", "draft A", 7);
+  await turn();
+  command(ui, "update_draft").resolve("d1");
+  await turn();
+  assert.equal(ui.protectClose(), false);
+
+  // A separate replacement makes Undo restore the exact acknowledged text.
+  editInput(editor, "insertFromPaste", "draft B", 7);
+  await turn();
+  const pending = command(ui, "update_draft");
+  assert.equal(pending.args.source, "draft B");
+  ui.button("Undo").props.onClick();
+  await nextTick();
+  assert.equal(editor.value, "draft A");
+  const opening = ui.button("B.md").props.onClick();
+  command(ui, "read_note").reject("notebook_changed");
+  await opening;
+  pending.resolve("d2");
+  await turn();
+  assert.equal(field(ui).value, "draft A");
+  assert.ok(ui.nodes().some(node => node.text === "Notebook unavailable. You can copy your draft."));
+  assert.equal(ui.protectClose(), true);
+  await ui.requestClose();
+  assert.equal(ui.calls.length, 0);
+
+  ui.button("Discard changes").props.onClick();
+  await turn();
+  assert.equal(field(ui), undefined);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("closing a split preserves checkpoint ownership in the background tab", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), "base", "fresh", ["A.md", "B.md"]);
+  const opening = (await splitChoice(ui, "A.md", "B.md")).props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "beside",
+    content: "B base", recovery: version("beside", "a0") });
+  await opening;
+  const beside = ui.nodes().find(node => node.props.class === "beside-note");
+  await ui.nodes().find(node => node.tag === "button" && node.text === "Edit Source"
+    && beside.contains(node)).props.onClick();
+  const editor = ui.nodes().find(node => node.props.id === "beside-source-draft");
+  editInput(editor, "insertText", "B draft", 7);
+  await turn();
+  const first = command(ui, "update_draft");
+  editInput(editor, "insertText", "B draft!", 8);
+  await ui.button("Close split").props.onClick();
+  assert.equal(field(ui), undefined);
+  first.resolve("d1");
+  await turn();
+  const second = command(ui, "update_draft");
+  const pin = { session: "2", path: "B.md", revision: "beside", token: "d1", source: "B draft!" };
+  assert.deepEqual(second.args, pin);
+  second.resolve("d2");
+  await turn();
+  const closing = ui.requestClose();
+  const validation = command(ui, "close_with_drafts");
+  assert.deepEqual(validation.args.checkpoints, [{ ...pin, token: "d2" }]);
+  validation.resolve();
+  await closing;
+});
+
+for (const late of ["Save", "Save reread", "offered recovery reread"]) {
+  test(`late ${late} cannot continue after unmount`, async t => {
+    const { ui, unmount } = mountWithRetainedBridge(t);
+    await reopen(ui, version("fresh", "d4", offered()));
+    const latest = { session: "2", path: "A.md", revision: "after", content: source,
+      recovery: version("after", "d4", offered(false)) };
+    let pending;
+    let complete;
+    let recoveredSourceReads = 0;
+    if (late === "offered recovery reread") {
+      pending = ui.button("Recover draft").props.onClick();
+      const read = command(ui, "read_note");
+      const draft = {
+        ...offered(),
+        // Observe use of the draft body, beyond the note identity and recovery metadata.
+        get source() {
+          recoveredSourceReads++;
+          return source;
+        },
+      };
+      complete = () => read.resolve({ ...latest, content: original, recovery: version("after", "d4", draft) });
+    } else {
+      await recover(ui, version("verified", "d4", offered()));
+      pending = ui.button("Save").props.onClick();
+      const save = command(ui, "save_note");
+      complete = () => save.resolve({ ...save.args, outcome: "committed" });
+      if (late === "Save reread") {
+        complete();
+        await turn();
+        const read = command(ui, "read_note");
+        complete = () => read.resolve(latest);
+      }
+    }
+    unmount();
+    complete();
+    await turn();
+    assert.equal(ui.calls.length, 0);
+    await pending;
+    assert.equal(recoveredSourceReads, 0, "read the source of a retired recovery reply");
+  });
+}
