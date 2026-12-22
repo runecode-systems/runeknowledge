@@ -63,7 +63,70 @@ test("restart offers explicit recovery and guarded Save clears only after exact 
   await saving;
   assert.equal(field(ui), undefined);
   assert.ok(ui.button("Edit Source"));
+  assert.equal(ui.calls.length, 0);
 });
+
+for (const [change, replacement] of [
+  ["source with a published Ink reference", { ...offered(false),
+    source: source + "\r\n\r\n![Ink](rkn-sketch-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.svg)\r\n" }],
+  ["editing base with identical source", { ...offered(false), original: "\uFEFFA different editing base\r\n" }],
+]) {
+  test(`confirmed Save keeps a draft with a reused token and changed ${change}`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    await reopen(ui, version("fresh", "d4", offered()), original, "fresh", ["A.md", "B.md"]);
+    await recover(ui, version("verified", "d4", offered()));
+
+    const opening = (await splitChoice(ui, "A.md", "B.md")).props.onClick();
+    command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "beside",
+      content: "B base", recovery: version("beside", "a0") });
+    await opening;
+    await ui.button("Edit Source").props.onClick();
+    const besideEditor = ui.nodes().find(node => node.props.id === "beside-source-draft");
+    editInput(besideEditor, "insertText", "B draft", 7);
+    await turn();
+    const checkpoint = command(ui, "update_draft");
+    assert.deepEqual(checkpoint.args, { session: "2", path: "B.md", revision: "beside",
+      token: "a0", source: "B draft" });
+    checkpoint.resolve("d5");
+    await turn();
+    const primary = ui.nodes().find(node => node.props.class === "active-note");
+    const saving = ui.nodes().find(node => node.tag === "button" && node.text === "Save"
+      && primary.contains(node)).props.onClick();
+    const save = command(ui, "save_note");
+    assert.deepEqual(save.args, { session: "2", path: "A.md", revision: "verified", source });
+    save.resolve({ ...save.args, outcome: "committed" });
+    await turn();
+    const latest = { session: "2", path: "A.md", revision: "after", content: source,
+      recovery: version("after", "d4", replacement) };
+    command(ui, "read_note").resolve(latest);
+    await turn();
+    assert.deepEqual(ui.calls.map(call => call.command), []);
+    await saving;
+    assert.ok(ui.nodes().some(node => node.text === "Saved. The local recovery copy was kept."));
+    assert.equal(besideEditor.value, "B draft");
+    assert.equal(besideEditor.isConnected, true);
+    assert.equal(ui.protectClose(), false);
+    const closing = ui.requestClose();
+    const validation = command(ui, "close_with_drafts");
+    assert.deepEqual(validation.args.checkpoints, [
+      { session: "2", path: "B.md", revision: "beside", token: "d5", source: "B draft" },
+    ]);
+    validation.reject("draft_conflict");
+    await turn();
+    command(ui, "cancel_draft_close").resolve(true);
+    await closing;
+
+    const reviewing = ui.button("Review both versions").props.onClick();
+    command(ui, "read_note").resolve(latest);
+    await reviewing;
+    await turn();
+    const compared = ui.nodes().find(node => node.tag === "textarea" && primary.contains(node));
+    assert.equal(compared.value, replacement.source.slice(1).replaceAll("\r\n", "\n"));
+    assert.equal(compared.props.readonly, true);
+    assert.equal(ui.calls.length, 0);
+  });
+}
 
 test("changed original opens a copyable comparison and discard waits for acknowledgement", async t => {
   const ui = mount();
@@ -305,7 +368,7 @@ test("an unacknowledged checkpoint does not block Save and stale cleanup leaves 
     recovery: version("after", "d9", newer) });
   await turn();
   const cleanup = command(ui, "update_draft");
-  assert.equal(cleanup.args.token, "a0");
+  assert.deepEqual(cleanup.args, { session: "2", path: "A.md", revision: "after", token: "a0", source: null });
   delayed.resolve("d1");
   cleanup.reject("draft_conflict");
   await saving;

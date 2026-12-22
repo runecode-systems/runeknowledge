@@ -439,17 +439,21 @@ export function useNotebookDocuments(
       if (doc.draft !== current) return;
       if (latest.session !== session || latest.path !== path) throw new Error("Unexpected note");
       doc.external = latest;
-      doc.checkpoint?.revalidate(latest);
+      const checkpoint = doc.checkpoint;
+      checkpoint?.revalidate(latest);
       if (result !== "stale" && latest.content === submitted && draftSource(doc) === submitted) {
         let message = warning + (result === "committed" ? "Saved." : "The intended content is present on disk.");
         let refreshed = latest;
-        if (result === "committed") {
+        // A pending worker could change the token before remove uses it.
+        // With no acknowledgement, keep the initial absence-token fence.
+        if (result === "committed" && !checkpoint?.state.pending
+          && (checkpoint?.state.acknowledged === undefined || checkpoint.closeCheckpoint(latest.content))) {
           try {
-            refreshed = await doc.checkpoint?.remove(latest) ?? latest;
+            refreshed = await checkpoint?.remove(latest) ?? latest;
           } catch {
             message += " Local draft cleanup could not be confirmed.";
           }
-        } else if (doc.checkpoint?.touched) {
+        } else if (checkpoint?.touched) {
           message += " The local recovery copy was kept.";
         }
         if (doc.draft !== current) return;
