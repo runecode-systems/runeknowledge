@@ -254,15 +254,17 @@ async function openBeside(path: string) {
   }
 }
 const editButton = ref<HTMLButtonElement | null>(null);
+const primaryRecovery = computed(() => offeredDraft(note.value));
+const besideRecovery = computed(() => offeredDraft(besideDocument.value?.note));
 const canEdit = computed(() => !props.closeGuardUnavailable && !choosing.value && !reading.value
-  && !hasRecovery(note.value) && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
+  && !primaryRecovery.value && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
 
 const canEditBeside = computed(() => !props.closeGuardUnavailable && !choosing.value && !invalidated.value
-  && !besideReading.value && !hasRecovery(besideDocument.value?.note) && notebook.value?.diagnosticCount === 0
+  && !besideReading.value && !besideRecovery.value && notebook.value?.diagnosticCount === 0
   && !!besideDocument.value?.note?.revision && besideFormat.value !== null);
 
-function hasRecovery(current?: Note | null) {
-  return current?.recovery?.status === "ready" && !!current.recovery.draft;
+function offeredDraft(current?: Note | null) {
+  return current?.recovery?.status === "ready" ? current.recovery.draft : null;
 }
 
 async function recoverLocalDraft(doc: EditorDocument, beside = false) {
@@ -422,7 +424,7 @@ async function acceptNewNote(reply: Note & { paths: string[] }) {
   notebook.value = { ...current, paths: reply.paths };
   acceptVerifiedNote(reply, "read");
   newNoteOpen.value = false;
-  if (hasRecovery(reply)) {
+  if (offeredDraft(reply)) {
     // A recreated path can have a draft from the previous file at that path.
     // Leave the recovery offer visible and reachable after the dialog closes.
     focusedPane.value = "primary";
@@ -753,7 +755,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="retry(selectedPath)">Retry note</button>
             </div>
             <template v-else-if="note && activeDocument">
-              <DraftRecovery v-if="hasRecovery(note)" :busy="activeDocument.recovering || choosing"
+              <DraftRecovery v-if="primaryRecovery" :matches-base="primaryRecovery.matchesBase" :busy="activeDocument.recovering || choosing"
                 :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(activeDocument)"
                 @discard="discardRecovery(activeDocument)" />
               <div class="modes" role="group" aria-label="Note view">
@@ -815,7 +817,7 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               <button type="button" class="control" @click="openBeside(besidePath)">Retry beside note</button>
             </div>
             <template v-else-if="besideDocument?.note">
-              <DraftRecovery v-if="hasRecovery(besideDocument.note)" :busy="besideDocument.recovering || choosing"
+              <DraftRecovery v-if="besideRecovery" :matches-base="besideRecovery.matchesBase" :busy="besideDocument.recovering || choosing"
                 :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(besideDocument, true)"
                 @discard="discardRecovery(besideDocument)" />
               <p v-if="!canEditBeside" class="muted">This view is read-only.</p>

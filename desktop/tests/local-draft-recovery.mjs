@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { mount, selection, editInput, macKeys, linuxKeys } from "./renderer-harness.mjs";
+import { mount, selection, editInput, macKeys, linuxKeys, splitChoice } from "./renderer-harness.mjs";
 
 const original = "\uFEFFfirst\r\noriginal  ";
 const source = "\uFEFFfirst\r\nrecovered 🧭  ";
 const version = (revision, token, draft = null) => ({ status: "ready", revision, token, draft });
 const offered = (matchesBase = true) => ({ original, source, matchesBase });
+const changedNotice = "The note changed on disk. Review both versions.";
 const turn = () => new Promise(setImmediate);
 const field = ui => ui.nodes().find(node => node.tag === "textarea");
 
@@ -27,7 +28,7 @@ async function reopen(ui, recovery, content = original, revision = "fresh", path
 }
 
 async function recover(ui, recovery, content = original, revision = "verified") {
-  const opening = ui.button("Recover draft").props.onClick();
+  const opening = ui.button(recovery.draft.matchesBase ? "Recover draft" : "Review both versions").props.onClick();
   command(ui, "read_note").resolve({ session: "2", path: "A.md", revision, content, recovery });
   await opening;
   await turn();
@@ -38,6 +39,8 @@ test("restart offers explicit recovery and guarded Save clears only after exact 
   t.after(() => ui.unmount());
   await reopen(ui, version("fresh", "d4", offered()));
   assert.equal(field(ui), undefined);
+  assert.ok(ui.nodes().some(node => node.text === "An unsaved Markdown draft is available on this device."));
+  assert.ok(!ui.nodes().some(node => node.text === changedNotice));
   assert.equal(ui.calls.length, 0);
   await recover(ui, version("verified", "d4", offered()));
   assert.equal(field(ui).value, "first\nrecovered 🧭  ");
@@ -67,7 +70,10 @@ test("changed original opens a copyable comparison and discard waits for acknowl
   t.after(() => ui.unmount());
   await reopen(ui, version("comparison", "d4", offered(false)), "External\r\nchange\n", null);
   assert.equal(field(ui), undefined);
+  assert.ok(ui.nodes().some(node => node.text === changedNotice));
+  assert.equal(ui.calls.length, 0);
   await recover(ui, version("verified", "d4", offered(false)), "External\r\nchange\n", null);
+  assert.equal(ui.calls.length, 0);
   assert.equal(field(ui).value, "first\nrecovered 🧭  ");
   assert.equal(field(ui).props.readonly, true);
   assert.equal(ui.button("Save").props.disabled, true);
@@ -91,6 +97,94 @@ test("changed original opens a copyable comparison and discard waits for acknowl
   discard.resolve("a5");
   await turn();
   assert.equal(field(ui), undefined);
+});
+
+for (const beside of [false, true]) {
+  test(`changed draft offers in the ${beside ? "beside" : "primary"} pane revalidate before exposing either draft`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const path = beside ? "B.md" : "A.md";
+    const changed = { session: "2", path, revision: "changed", content: "External change",
+      recovery: version("changed", "d4", offered(false)) };
+    if (beside) {
+      await reopen(ui, version("fresh", "a0"), original, "fresh", ["A.md", path]);
+      const opening = (await splitChoice(ui, "A.md", path)).props.onClick();
+      command(ui, "read_note").resolve(changed);
+      await opening;
+    } else {
+      await reopen(ui, changed.recovery, changed.content, changed.revision);
+    }
+    await nextTick();
+    assert.ok(ui.nodes().some(node => node.text === changedNotice));
+    assert.ok(ui.button("Discard saved draft"));
+    assert.equal(ui.calls.length, 0);
+
+    const reviewing = ui.button("Review both versions").props.onClick();
+    const reread = command(ui, "read_note");
+    assert.equal(reread.args.path, path);
+    await nextTick();
+    assert.equal(ui.button("Review both versions").props.disabled, true);
+    assert.equal(ui.button("Discard saved draft").props.disabled, true);
+    assert.equal(field(ui), undefined);
+    assert.ok(!ui.nodes().some(node => node.text.includes("recovered 🧭")));
+    const newer = { original: changed.content, source: "newer recovery", matchesBase: true };
+    reread.resolve({ ...changed, recovery: version("changed", "d9", newer) });
+    await reviewing;
+    await turn();
+    assert.equal(field(ui), undefined);
+    assert.ok(!ui.nodes().some(node => node.text.includes("newer recovery") || node.text === changedNotice));
+    assert.ok(ui.nodes().some(node => node.text === "The local draft changed or became unavailable. Review the current recovery options."));
+    assert.equal(ui.calls.length, 0);
+
+    const recovering = ui.button("Recover draft").props.onClick();
+    command(ui, "read_note").resolve({ ...changed, recovery: { status: "unavailable" } });
+    await recovering;
+    await turn();
+    assert.equal(field(ui), undefined);
+    assert.ok(ui.nodes().some(node => node.text === "Local draft recovery is unavailable."));
+    assert.ok(!ui.nodes().some(node => node.props["aria-label"] === "Local draft recovery"));
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("reviewing a changed draft opens a read-only comparison in the beside pane", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  await reopen(ui, version("fresh", "a0"), original, "fresh", ["A.md", "B.md"]);
+  const changed = { session: "2", path: "B.md", revision: "changed", content: "External change",
+    recovery: version("changed", "d4", offered(false)) };
+  const opening = (await splitChoice(ui, "A.md", "B.md")).props.onClick();
+  command(ui, "read_note").resolve(changed);
+  await opening;
+  await nextTick();
+  assert.equal(ui.calls.length, 0);
+
+  const review = ui.button("Review both versions");
+  review.focus();
+  const reviewing = review.props.onClick();
+  const reread = command(ui, "read_note");
+  assert.equal(reread.args.path, "B.md");
+  const currentSource = "Latest on-disk Markdown\r\n";
+  reread.resolve({ ...changed, revision: "verified", content: currentSource,
+    recovery: version("verified", "d4", offered(false)) });
+  await reviewing;
+  await turn();
+
+  const primary = ui.nodes().find(node => node.props.class === "active-note");
+  const beside = ui.nodes().find(node => node.props.class === "beside-note");
+  assert.equal(primary.props["aria-label"], "A.md");
+  assert.equal(beside.props["aria-label"], "B.md");
+  const draft = ui.nodes().find(node => node.props.id === "beside-source-draft");
+  assert.ok(draft && beside.contains(draft));
+  assert.equal(draft.value, "first\nrecovered 🧭  ");
+  assert.equal(draft.props.readonly, true);
+  const diskSource = ui.nodes().find(node => node.tag === "pre" && node.props["aria-label"] === "Markdown source");
+  assert.ok(beside.contains(diskSource));
+  assert.equal(diskSource.text, currentSource);
+  assert.ok(!ui.nodes().some(node => node.tag === "textarea" && primary.contains(node)));
+  assert.equal(ui.button("Save").props.disabled, true);
+  assert.equal(ui.focused, draft);
+  assert.equal(ui.calls.length, 0);
 });
 
 test("close validates the exact acknowledged copy and preserves the editor if disk recovery changed", async t => {
