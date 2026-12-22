@@ -10,15 +10,16 @@ originals with ordinary tools, even after uninstalling RuneKnowledge.
 
 ## v0.1 target and status
 
-The first planned release is a standalone desktop app with offline capture,
-editing, search, and recovery that require no account, server, or AI model.
-RuneKnowledge is in early development. There is no public release yet.
+The v0.0.3 developer preview includes the `rkn` CLI and a source-build desktop
+app for macOS and Fedora. Both work locally without an account, server, or AI
+model. This is an early preview, not the v0.1 release. Start with a disposable
+Notebook. See the [v0.0.3 preview notes](docs/releases/v0.0.3.md) for build
+instructions, what to try, and known limits.
 
 ## Experimental CLI (from source)
 
-The `rkn` v0.0.1 developer preview works with existing Markdown directories.
-See the [source preview notes](docs/releases/v0.0.1.md). The full v0.1 headless
-CLI is planned.
+The `rkn` developer preview works with existing Markdown directories. The
+full v0.1 headless CLI is planned.
 
 Use Rust and Cargo 1.97.1 with the locked dependencies available offline.
 On macOS arm64, the build also needs a local C compiler. See
