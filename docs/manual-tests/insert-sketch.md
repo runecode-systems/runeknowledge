@@ -261,3 +261,68 @@ NOTE
    disabled. Choose **Add to note**, then Save normally. Close a reopened
    Ink window and check that **Commands** cannot format the hidden source
    until you switch to **Raw Markdown**.
+
+## Fedora GTK pen buttons on a ThinkPad
+
+Record the ThinkPad model, pen model, Fedora version, GTK/WebKit version,
+desktop session (Wayland or X11), and any OS pen button mapping. Start with a
+disposable Notebook and a fresh detection session.
+
+1. On the ThinkPad X1 2-in-1 Gen 10 with the Lenovo pen, start in **Pen
+   only**. Draw a pressure-varying stroke and check that the tip-side switch
+   still erases without selecting the Eraser tool. In **Settings → Ink**,
+   choose **Detect buttons**. Use the farther switch for Button 1. Press and
+   release once in hover, then once with the tip held against the test area.
+   Record the pen name and GTK button number in both contexts. The reported
+   switch on this setup is GTK button 3. Check that mouse, touch, and bare
+   tip presses do not advance the prompt. An actual eraser contact may be
+   shown as **Native eraser** and should leave the prompt unchanged.
+2. Confirm the first completed pair of checks leaves detection open until
+   you choose **Save one button**. Verify that Settings shows one set of
+   **Tap** and **Hold** controls. Its defaults are **Toggle Pen / Highlighter**
+   and **Open tool and color palette**. Run steps 6–8 with this switch in
+   place of Button 2 and repeat the native erase and pressure check from
+   step 1.
+3. With a pen that delivers two distinct GTK switches, repeat detection.
+   Choose **Check another switch**, test the second switch in hover and
+   contact, then choose **Save two buttons**. A duplicate GTK button, a
+   mismatched hover and contact pair, a second pen, or a switch that
+   produces only mouse input or system shortcuts must not qualify as a
+   second switch. Verify that stopping an incomplete attempt leaves
+   bindings inactive. If only one switch qualifies, restart detection and
+   choose **Save one button** after checking it. Rapid GTK double-click
+   companions should count as one press/release pair.
+4. Change a binding to **None**, verify it has no effect, then restart the
+   app. Check that bindings are inactive until fresh detection and custom
+   actions return for the matching pen name and GTK button. Reverse the
+   detection order on a two-switch pen and verify custom actions follow
+   their GTK buttons. Use **Restore default bindings** and **Clear pen and
+   bindings**. Escape or **Close Settings** should return focus to **Settings**.
+5. For a two-switch pen, open **Add Ink** in **Pen only** and draw a
+   pressure-varying stroke. A quick Button 1 release should Undo once.
+   Hold Button 1 for more than 350 ms and check that Erase is active. Release and confirm Draw
+   returns without Undo. Press Button 1 again and bear down immediately on
+   the tip. The first contact should erase the mark, even before the hold
+   timer expires. Release the button during contact and move the tip. Verify
+   the next sample uses the previously chosen tool. Repeat with Erase already
+   selected and with the hardware eraser end. Compare tip pressure and
+   eraser-end strokes before and after detection.
+6. Repeat with a pending Tap and an active Hold. Leave the canvas, leave
+   proximity, switch focus to the source pane and to another application,
+   switch to **Mouse or trackpad**, or close the Ink panel. Release the switch
+   after returning. Check for a late Tap, a stuck Erase, or a stale palette, and
+   start a fresh pen stroke. In split view, check that a press applies only
+   to the owning panel. Use Tab and Enter to activate **Undo stroke**, and
+   check that **D** and **E** still select Draw and Erase while Ink has focus.
+7. Choose Ballpoint or Fountain and set its color and width. Tap Button 2
+   to select Highlighter and set a different color and width. Tap Button 2
+   twice, checking each tool retains its own settings. Hold Button 2 near
+   each edge of the paper. The existing tool and color controls should open
+   near the tip within the visible paper. Release the side button and use
+   the tip to select a control. Check that the release does not toggle
+   tools and using the controls does not draw on the paper.
+8. Close the near-tip controls with Escape or by clicking outside. Repeat
+   while lifting out of pen proximity, switching focus, and moving the
+   floating panel. Confirm the controls dismiss and a fresh tip stroke
+   works. With Ink focused, press **P** to open the same controls, use Tab
+   and Shift+Tab to navigate them, then press Escape to close them.

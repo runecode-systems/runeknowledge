@@ -190,7 +190,7 @@ function sketchKey(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === "Escape") {
     event.preventDefault();
-    if (sketchPad.value?.closePalette()) {
+    if (event.repeat || sketchPad.value?.dismissPalette()) {
       event.stopPropagation();
       return;
     }

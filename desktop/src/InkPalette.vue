@@ -52,7 +52,7 @@ defineExpose({ focusColor });
 <template>
   <div class="sketch-tool-group" role="group" aria-label="Ink colors">
     <details class="ink-palette" :open="open">
-      <summary ref="chip" class="control" :aria-label="`Choose ink color, ${color}`" @click.prevent="emit('toggle')">
+      <summary ref="chip" class="control" aria-keyshortcuts="P" :aria-label="`Choose ink color, ${color}`" @click.prevent="emit('toggle')">
         <span class="ink-color-dot" :style="{ backgroundColor: color }" aria-hidden="true"></span>
         Color
       </summary>

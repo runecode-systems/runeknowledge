@@ -11,3 +11,4 @@ import "./insert-sketch.mjs";
 
 import "./ink-placement.mjs";
 import "./everyday-ink.mjs";
+import "./pen-buttons.mjs";

@@ -30,6 +30,7 @@ These candidates have no individual release assignments. Priorities will follow 
 
 - Live collaboration, reviewed publishing, synchronization and optional self-hosting. [Workspace and sync design](03-workspaces-privacy-sync.md)
 - Android and iOS clients with device-specific pen qualification. [Mobile architecture](01-architecture.md#mobile-and-web)
+- Advanced stylus gesture and custom-command shortcuts, including configurable hover sequences and supported multi-button combinations. [Ink UX](04-editor-ink-audio.md#advanced-stylus-gestures-later-candidate)
 - Optional OCR, speech recognition and assisted retrieval. [Recognition](04-editor-ink-audio.md#handwriting-recognition-i3) · [Hybrid retrieval](05-search-relationships.md#hybrid-retrieval-q3)
 - Semantic search, automatic topic discovery and interactive graph views. [Search and relationships](05-search-relationships.md)
 - Meeting automation and provider connectors. [Meeting sources](07-meeting-sources.md#provider-adapters-m1)

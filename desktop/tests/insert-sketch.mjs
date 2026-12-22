@@ -821,7 +821,7 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   await ui.frame();
   assert.equal(hex(), undefined);
   assert.equal(svg.children.some(path => path.props.d), false);
-  pause.resolve();
+  pause.resolve(true);
   await new Promise(setImmediate);
   hex().props.onInput({ target: { value: "#a1b2c3" } });
   await ui.dispatch("resize");
@@ -853,7 +853,7 @@ test("Linux sketch accepts first contact and pen reentry, with one native split 
   for (const sibling of [width, grip]) {
     togglePalette();
     const pause = takeCall(ui, "set_sketch_pen");
-    pause.resolve();
+    pause.resolve(true);
     await new Promise(setImmediate);
     assert.ok(hex());
     await escapeFrom(sibling, pause.args.generation);
