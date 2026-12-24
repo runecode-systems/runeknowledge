@@ -1,5 +1,7 @@
 # RuneKnowledge
 
+<img src="assets/branding/runeknowledge-icon.svg" alt="RuneKnowledge icon" width="96">
+
 RuneKnowledge is a local-first knowledge workspace designed to connect notes,
 sketches, recordings, and decisions so you can trace a decision back to its
 sources.
