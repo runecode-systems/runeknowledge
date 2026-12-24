@@ -13,8 +13,8 @@ mod backlinks;
 mod desktop_save;
 use desktop_save::Child;
 pub use desktop_save::{
-    DraftStore, DraftVersion, EditableSource, NewNote, RecoveredDraft, is_sketch_asset_name,
-    read_bound_note,
+    DraftStore, DraftVersion, EditableSource, NewNote, PublicationEvidence, RecoveredDraft,
+    is_sketch_asset_name, read_bound_note,
 };
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod index;

@@ -25,7 +25,11 @@ pub(super) fn private_file(directory: &File, name: &CStr) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn private_directory(path: &Path, notebook: &Metadata) -> io::Result<File> {
+pub(super) fn private_directory(
+    path: &Path,
+    notebook: &Metadata,
+    create: bool,
+) -> io::Result<File> {
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir) {
         return Err(invalid());
@@ -40,7 +44,7 @@ pub(super) fn private_directory(path: &Path, notebook: &Metadata) -> io::Result<
         }
         let name = CString::new(name.as_bytes()).map_err(|_| invalid())?;
         directory = match open_child(&directory, &name, Access::Directory) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
                 // SAFETY: The descriptor is open and the name is NUL-terminated.
                 let created =
                     status(unsafe { mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) });

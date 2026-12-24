@@ -192,6 +192,11 @@ fn child_pauses_at_save_barrier() {
     let Some(scratch) = std::env::var_os("RK_TEST_BARRIER_DIRECTORY").map(PathBuf::from) else {
         return;
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok(phase) = std::env::var("RK_TEST_PUBLICATION_PHASE") {
+        desktop_save::publication_tests::child(&scratch, &phase);
+        return;
+    }
     let after = std::env::var_os("RK_TEST_AFTER_RENAME").is_some();
     let barrier = if after {
         SaveStep::ParentSync
@@ -210,12 +215,16 @@ fn child_pauses_at_save_barrier() {
 
 fn pause_if_ready(scratch: &Path, step: SaveStep, barrier: SaveStep) -> io::Result<()> {
     if step == barrier {
-        File::create(scratch.join("ready"))?;
-        loop {
-            std::thread::park();
-        }
+        return pause_worker(scratch);
     }
     Ok(())
+}
+
+pub(crate) fn pause_worker(scratch: &Path) -> io::Result<()> {
+    File::create(scratch.join("ready"))?;
+    loop {
+        std::thread::park();
+    }
 }
 
 struct Worker(Child);
@@ -230,6 +239,25 @@ impl Drop for Worker {
 }
 
 fn kill_worker(scratch: &Path, after: bool, recovery: bool, locked: impl FnOnce()) {
+    kill_worker_with(
+        scratch,
+        |command| {
+            if after {
+                command.env("RK_TEST_AFTER_RENAME", "1");
+            }
+            if recovery {
+                command.env("RK_TEST_RECOVERY_PROOF", "1");
+            }
+        },
+        locked,
+    );
+}
+
+pub(crate) fn kill_worker_with(
+    scratch: &Path,
+    configure: impl FnOnce(&mut Command),
+    locked: impl FnOnce(),
+) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -239,13 +267,9 @@ fn kill_worker(scratch: &Path, after: bool, recovery: bool, locked: impl FnOnce(
         ])
         .env("RK_TEST_BARRIER_DIRECTORY", scratch)
         .env_remove("RK_TEST_AFTER_RENAME")
-        .env_remove("RK_TEST_RECOVERY_PROOF");
-    if after {
-        command.env("RK_TEST_AFTER_RENAME", "1");
-    }
-    if recovery {
-        command.env("RK_TEST_RECOVERY_PROOF", "1");
-    }
+        .env_remove("RK_TEST_RECOVERY_PROOF")
+        .env_remove("RK_TEST_PUBLICATION_PHASE");
+    configure(&mut command);
     let mut child = Worker(command.spawn().unwrap());
     let ready = scratch.join("ready");
     let deadline = Instant::now() + Duration::from_secs(10);

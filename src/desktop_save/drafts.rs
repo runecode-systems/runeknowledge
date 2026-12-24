@@ -4,7 +4,11 @@ use std::os::unix::fs::MetadataExt;
 use std::time::UNIX_EPOCH;
 
 mod files;
+mod publication;
 use files::{private_directory, private_file, replace};
+pub use publication::PublicationEvidence;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(crate) use publication::tests as publication_tests;
 
 const MAGIC: &[u8] = b"RKN-DRAFT\x01";
 const MAX_ENTRY: usize = 2 * 1024 * 1024;
@@ -151,6 +155,7 @@ impl DraftStore {
         Ok(private_directory(
             &self.directory,
             &note.binding.root.directory.metadata()?,
+            true,
         )?)
     }
 
@@ -172,24 +177,24 @@ impl DraftStore {
     }
 }
 
-fn identity(note: &EditableSource) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    fn file_id(bytes: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
-        // Birth time guards against recycling a directory or note inode between sessions.
-        let born = metadata
-            .created()?
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| invalid())?;
-        for value in [
-            metadata.dev(),
-            metadata.ino(),
-            born.as_secs(),
-            u64::from(born.subsec_nanos()),
-        ] {
-            bytes.extend(value.to_le_bytes());
-        }
-        Ok(())
+fn file_id(bytes: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
+    // Birth time guards against recycling a directory or note inode between sessions.
+    let born = metadata
+        .created()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid())?;
+    for value in [
+        metadata.dev(),
+        metadata.ino(),
+        born.as_secs(),
+        u64::from(born.subsec_nanos()),
+    ] {
+        bytes.extend(value.to_le_bytes());
     }
-    let binding = &note.binding;
+    Ok(())
+}
+
+fn binding_key(binding: &NotePath) -> Result<Vec<u8>, Error> {
     let mut key = Vec::new();
     let canonical = fs::canonicalize(&binding.root.root)?;
     field(&mut key, canonical.as_os_str().as_bytes())?;
@@ -202,6 +207,11 @@ fn identity(note: &EditableSource) -> Result<(Vec<u8>, Vec<u8>), Error> {
     if key.len() > MAX_KEY {
         return Err(invalid().into());
     }
+    Ok(key)
+}
+
+fn identity(note: &EditableSource) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let key = binding_key(&note.binding)?;
     let metadata = &note.generation;
     let mut generation = Vec::new();
     file_id(&mut generation, metadata)?;
