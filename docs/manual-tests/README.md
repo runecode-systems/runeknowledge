@@ -52,9 +52,19 @@ test as passed. Use a case-insensitive volume for the rename cases and a
 case-sensitive volume for the distinct-entry controls.
 
 Recovery evidence and private checkpoints share an app-local store. Recovery
-lookups require exact on-disk spelling below the Notebook root. Inspection reads a bounded scope header before reading any receipt payload or
-retained Markdown. Unscoped damage is reported separately. Ambiguous evidence
-for a known note pauses that note's checkpoint operations and leaves both
-versions in place. Retained bytes are returned only after their receipt, slot,
-and supporting chain have been revalidated. Inspection does not replay or
-clean up evidence.
+lookups require exact on-disk spelling below the Notebook root. Inspection reads
+a bounded scope header before reading any receipt payload or retained Markdown.
+Unscoped damage is reported separately.
+
+The reader fixtures check for exact staged bytes before exchange and exact
+displaced bytes after exchange and in verified history. Wrong-note requests,
+binary replacements, identical bytes on replacement inodes, late writes, and
+missing or out-of-range operations yield no retained bytes. A broken link
+prevents reads of affected predecessors while newer verified bytes remain
+readable. Successful and rejected reads preserve the fixture's paths, bytes,
+and inodes without replay or cleanup.
+
+Within one Notebook, ambiguous evidence preserves both versions and pauses the
+affected note's checkpoint inspection, updates, shutdown pinning, and discard.
+A second note can still checkpoint, inspect, pin, and discard its own draft in
+the shared store, including after reopening it.

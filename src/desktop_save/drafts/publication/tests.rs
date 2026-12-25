@@ -2,7 +2,10 @@ use super::*;
 use crate::fixture::{Fixture, inventory};
 use crate::tests::{kill_worker_with, pause_worker};
 
+mod reader;
 mod scoping;
+
+use reader::assert_slot_read;
 
 const NOTE: &str = "Field/Tide log.md";
 const ORIGINAL: &str = "# Tide log\r\n\tLow tide  \r\n";
@@ -171,6 +174,8 @@ fn publication_survives_worker_kill_at_each_boundary() {
             0o640
         );
         assert_cold(&fixture, &[(0, layout)]);
+        let retained = if layout == Prepared { EDIT } else { ORIGINAL };
+        assert_slot_read(&fixture, NOTE, 0, Some(retained));
         let directory = File::open(&fixture.root).unwrap();
         let note = EditableSource::capture(&fixture.root, &directory, NOTE).unwrap();
         let store = DraftStore::new(fixture.scratch().join("private"));
@@ -197,6 +202,7 @@ fn publication_retains_binary_and_same_byte_gap_replacements_after_kill() {
         assert_version(&slot(&fixture, 0), &displaced, bytes);
         assert_eq!(fs::read(fixture.root.join(NOTE)).unwrap(), EDIT.as_bytes());
         assert_cold(&fixture, &[(0, PublicationEvidence::Ambiguous)]);
+        assert_slot_read(&fixture, NOTE, 0, None);
     }
 }
 
@@ -239,6 +245,8 @@ fn successive_publications_retain_prior_inodes_and_late_writes() {
     let intact = [(0, Superseded), (1, Superseded), (2, Exchanged)];
     let ambiguous = [(0, Ambiguous), (1, Ambiguous), (2, Ambiguous)];
     assert_cold(&fixture, &intact);
+    assert_slot_read(&fixture, NOTE, 0, Some(ORIGINAL));
+    assert_slot_read(&fixture, NOTE, 1, Some(EDIT));
 
     let parked = fixture.scratch().join("parked.md");
     fs::rename(&path, &parked).unwrap();
@@ -266,6 +274,9 @@ fn successive_publications_retain_prior_inodes_and_late_writes() {
     );
     assert_version(&slot(&fixture, 1), &middle, EDIT.as_bytes());
     assert_cold(&fixture, &[(0, Ambiguous), (1, Superseded), (2, Exchanged)]);
+    assert_slot_read(&fixture, NOTE, 0, None);
+    assert_slot_read(&fixture, NOTE, 1, Some(EDIT));
+    assert_slot_read(&fixture, NOTE, 2, Some(NEXT));
 }
 
 fn create_receipt(path: &Path, mode: u32) -> File {
@@ -761,22 +772,9 @@ fn changed_middle_evidence_invalidates_its_predecessor_only() {
                 report.scoped,
                 [(0, Ambiguous), (1, Ambiguous), (2, Exchanged)]
             );
-            assert!(
-                store
-                    .read_publication_slot(&fixture.root, &root, NOTE, 0)
-                    .is_err()
-            );
-            assert!(
-                store
-                    .read_publication_slot(&fixture.root, &root, NOTE, 1)
-                    .is_err()
-            );
-            assert_eq!(
-                store
-                    .read_publication_slot(&fixture.root, &root, NOTE, 2)
-                    .unwrap(),
-                NEXT.as_bytes()
-            );
+            assert_slot_read(&fixture, NOTE, 0, None);
+            assert_slot_read(&fixture, NOTE, 1, None);
+            assert_slot_read(&fixture, NOTE, 2, Some(NEXT));
         }
     }
 }
