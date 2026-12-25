@@ -16,6 +16,13 @@ Local history. Record meaningful committed revisions for note text, ink, source/
 
 Recovery and migration. The journal protects acknowledged saves and recoverable drafts at each write boundary. Expose actionable state for interrupted saves and external conflicts. Export an authorized collection or Workspace with original files, manifest, relationships and retained revision history, excluding caches, credentials and forbidden data. Restore on a clean machine, verify digests and links and rebuild the SQLite indexes from files. Git is an optional user-controlled storage/backup route. Automated backup scheduling and sync are later candidates.
 
+Desktop Markdown checkpoints remain private while normal manual Save writes the
+canonical note. Checkpoint publication is disabled on Linux and macOS. The
+available exchange operations can displace a directory that replaces the note
+after validation. The recovery fixture models preserved versions for inspection.
+An uncertain publication pauses checkpoint operations for the affected note and
+preserves evidence for review.
+
 At-rest encryption. v0.1 uses ordinary filesystem access controls and source-owned collection boundaries. The app does not claim to protect plaintext from other processes with OS-level access. Optional application-managed encryption and key custody are post-v1.0 exploration if users need them. Such an option must preserve an authorized export and recovery path.
 
 ## Authoritative data

@@ -25,32 +25,36 @@ evidence. The other checks clean up when they exit.
 See [CLI usage](../cli/README.md) for output contracts, exit codes, and
 platform limitations.
 
-## Opt-in desktop Markdown publication checks
+## Desktop Markdown publication and recovery checks
 
-Run on macOS or Linux with pinned Rust and Cargo 1.97.1, cached offline
-dependencies, and a temporary directory on a local filesystem supporting
-native exchange, birth times and directory sync.
+Production checkpoint publication returns unsupported on Linux and macOS before
+it creates evidence or changes Markdown. Private checkpoints and read-only
+inspection remain available. The editor still uses normal manual Save.
+
+Run the fixture tests with pinned Rust and Cargo 1.97.1, cached offline
+dependencies, and a temporary directory on a local filesystem supporting birth
+times and directory sync.
 
 ```sh
-cargo test --locked --offline --lib desktop_save::drafts::publication::tests:: -- --ignored --list
-cargo test --locked --offline --lib desktop_save::drafts::publication::tests:: -- --ignored --test-threads=1
+cargo test --locked --offline --lib desktop_save::drafts::publication::tests:: -- --include-ignored --test-threads=1 --nocapture
 ```
 
-The tests use fictional notes and the same Rust writer intended for desktop
-autosave. They kill the worker before exchange, after exchange before directory
-sync, and after sync before acknowledgement. They cover binary and same-byte
-external replacements in the syscall gap, successive saves, late writes through
-an old descriptor, malformed receipts, stale targets and exhausted capacity.
-Cold inspection repeats against the same inventory, including exact bytes and
-inode identities.
+The tests model a file exchange through a test-only sequence in disposable
+fixtures. They kill the worker before the sequence, after it and before the
+directory sync, and after sync and before acknowledgement. The sequence does
+not establish a safe or atomic production writer, and process termination
+does not verify power-loss durability. Case and Unicode alias checks depend
+on the fixture volume. Linux ACL checks use `setfacl` when available, and
+UID mismatch checks require root. GID mismatch checks require root or an
+alternate group. Record the prerequisite messages alongside the harness totals.
+Treat each `SKIP` as unrun coverage even when the harness reports the enclosing
+test as passed. Use a case-insensitive volume for the rename cases and a
+case-sensitive volume for the distinct-entry controls.
 
-The writer needs an exact private checkpoint and same-filesystem evidence
-storage. Its write-once receipts and slots share the private draft directory.
-Existing evidence consumes capacity, and publication stops when the 64-operation
-or 16 MiB publication budget is exhausted. Late writes by external holders can
-grow retained files. Unsupported exchange and cross-device storage fail without
-a fallback.
-
-Inspection classifies visible layouts without replay or cleanup. A killed worker
-cannot report whether directory sync finished. Process termination does not
-verify power-loss durability.
+Recovery evidence and private checkpoints share an app-local store. Recovery
+lookups require exact on-disk spelling below the Notebook root. Inspection reads a bounded scope header before reading any receipt payload or
+retained Markdown. Unscoped damage is reported separately. Ambiguous evidence
+for a known note pauses that note's checkpoint operations and leaves both
+versions in place. Retained bytes are returned only after their receipt, slot,
+and supporting chain have been revalidated. Inspection does not replay or
+clean up evidence.

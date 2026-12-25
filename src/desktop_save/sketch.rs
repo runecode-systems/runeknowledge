@@ -1,6 +1,7 @@
 //! Validated sketch assets beside an existing, unchanged note.
 
 mod platform;
+pub(super) use platform::opened_path;
 mod svg;
 
 use super::*;

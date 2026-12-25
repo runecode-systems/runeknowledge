@@ -10,7 +10,9 @@ use super::*;
 mod drafts;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) use drafts::publication_tests;
-pub use drafts::{DraftStore, DraftVersion, PublicationEvidence, RecoveredDraft};
+pub use drafts::{
+    DraftStore, DraftVersion, PublicationEvidence, PublicationInspection, RecoveredDraft,
+};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
