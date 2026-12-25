@@ -5,10 +5,16 @@ use std::time::UNIX_EPOCH;
 
 mod files;
 mod publication;
+mod recovery;
 use files::{exact_entry, private_directory, private_file, replace};
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) use publication::tests as publication_tests;
 pub use publication::{PublicationEvidence, PublicationInspection};
+pub use recovery::RetainedComparison;
+
+pub(super) fn verify_spelling(binding: &NotePath) -> Result<(), Error> {
+    binding_key(binding, false).map(|_| ())
+}
 
 const MAGIC: &[u8] = b"RKN-DRAFT\x01";
 const MAX_ENTRY: usize = 2 * 1024 * 1024;
@@ -57,15 +63,7 @@ impl DraftStore {
 
     pub fn inspect(&self, note: &EditableSource) -> Result<DraftVersion, Error> {
         self.access(note, |_, db, key, generation| {
-            let entry = db.find(&key).map(|index| &db.entries[index]);
-            Ok(DraftVersion {
-                token: db.token(&key, entry),
-                draft: entry.map(|entry| RecoveredDraft {
-                    matches_base: entry.generation == generation && entry.original == note.source(),
-                    original: entry.original.clone(),
-                    source: entry.source.clone(),
-                }),
-            })
+            Ok(db.version(note, &key, &generation))
         })
     }
 
@@ -297,6 +295,18 @@ fn key_component(bytes: &[u8]) -> Result<CString, Error> {
 }
 
 impl Database {
+    fn version(&self, note: &EditableSource, key: &[u8], generation: &[u8]) -> DraftVersion {
+        let entry = self.find(key).map(|index| &self.entries[index]);
+        DraftVersion {
+            token: self.token(key, entry),
+            draft: entry.map(|entry| RecoveredDraft {
+                matches_base: entry.generation == generation && entry.original == note.source(),
+                original: entry.original.clone(),
+                source: entry.source.clone(),
+            }),
+        }
+    }
+
     fn require_exact_spelling(&self, binding: &NotePath, key: &[u8]) -> Result<(), Error> {
         for entry in &self.entries {
             if conflicting_spelling(binding, key, &entry.key)? {

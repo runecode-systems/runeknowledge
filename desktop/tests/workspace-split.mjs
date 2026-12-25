@@ -68,8 +68,8 @@ test("nested draft previews inert source and keyboard Save stays bound to its ex
   assert.deepEqual([leftDraft.selectionStart, leftDraft.selectionEnd, leftDraft.selectionDirection, leftDraft.scrollTop],
     [2, 3, "backward", 42]);
   assert.equal(ui.protectClose(), true);
-  await ui.button("Switch to " + right).props.onClick();
-  assert.ok(ui.nodes().some(node => node.text === "Saved."));
+  await load("Switch to " + right, right, save.args.source, "right-refreshed");
+  assert.ok(ui.nodes().some(node => node.text === "Saved"));
   assert.equal(ui.protectClose(), true, "closing checks the background draft");
   assert.equal(ui.button("Open Notebook").props.disabled, true);
   assert.equal(ui.button("Close tab " + left).props.disabled, true);

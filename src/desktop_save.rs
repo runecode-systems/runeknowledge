@@ -12,6 +12,7 @@ mod drafts;
 pub(crate) use drafts::publication_tests;
 pub use drafts::{
     DraftStore, DraftVersion, PublicationEvidence, PublicationInspection, RecoveredDraft,
+    RetainedComparison,
 };
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::os::fd::AsRawFd;
@@ -175,6 +176,34 @@ impl EditableSource {
             && self.source == other.source
     }
 
+    /// Reread the pinned path without replacing the caller's edit snapshot.
+    #[doc(hidden)]
+    pub fn reread_for_recovery(&self) -> Result<Self, Error> {
+        let (original, generation, bytes) = self.binding.snapshot(None)?;
+        let source =
+            String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+        drafts::verify_spelling(&self.binding)?;
+        if !same_generation(&generation, &original.metadata()?)
+            || !owns_child(self.binding.parent(), &self.binding.name, &generation)
+        {
+            return Err(Error::Stale);
+        }
+        let binding = NotePath {
+            root: Notebook {
+                root: self.binding.root.root.clone(),
+                directory: self.binding.root.directory.try_clone()?,
+            },
+            ancestors: self
+                .binding
+                .ancestors
+                .iter()
+                .map(|(name, file)| Ok((name.clone(), file.try_clone()?)))
+                .collect::<io::Result<_>>()?,
+            name: self.binding.name.clone(),
+        };
+        Ok(Self::from_verified(binding, original, generation, &source))
+    }
+
     pub fn save(&self, source: &str) -> Result<Save, Error> {
         self.save_with(source, |_| Ok(()))
     }
@@ -183,6 +212,15 @@ impl EditableSource {
         &self,
         source: &str,
         checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+    ) -> Result<Save, Error> {
+        self.save_validated(source, checkpoint, || Ok(()))
+    }
+
+    fn save_validated(
+        &self,
+        source: &str,
+        checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
+        mut validate_recovery: impl FnMut() -> Result<(), Error>,
     ) -> Result<Save, Error> {
         check_line_endings(self.source())?;
         check_line_endings(source)?;
@@ -206,7 +244,13 @@ impl EditableSource {
             self.source.as_bytes(),
             source.as_bytes(),
             checkpoint,
-            |_, latest, _| {
+            |_, step| {
+                let latest = match step {
+                    ValidationStep::Inspect => return validate_recovery(),
+                    ValidationStep::Prepared(latest)
+                    | ValidationStep::BeforeWrite(latest, _)
+                    | ValidationStep::BeforeRename(latest) => latest,
+                };
                 self.binding.check()?;
                 if !same_generation(&self.generation, latest) {
                     return Err(Error::Stale);

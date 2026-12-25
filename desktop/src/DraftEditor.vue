@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import NoteReader from "./NoteReader.vue";
+import RecoveryComparison from "./RecoveryComparison.vue";
 import FloatingPanel from "./FloatingPanel.vue";
 import InkText from "./InkText.vue";
 import InkInsertPicker from "./InkInsertPicker.vue";
@@ -19,9 +20,9 @@ import {
 const props = defineProps<{
   id: string;
   binding: EditorBinding;
-  draft: { result?: string };
+  draft: { result?: string; original: string };
   source: string | null;
-  external: { content: string } | null;
+  external: { content: string | null } | null;
   saving: boolean;
   recovering: boolean;
   dirty: boolean;
@@ -30,6 +31,7 @@ const props = defineProps<{
   inkHost?: HTMLElement | null;
   activatePane?: () => void;
 }>();
+defineEmits<{ refresh: [] }>();
 const binding = props.binding;
 const field = ref<HTMLTextAreaElement | null>(null);
 const palette = ref<HTMLElement | null>(null);
@@ -58,6 +60,22 @@ const paletteToggle = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
 const enteringPalette = ref(false);
 const blocked = computed(() => props.saving || props.recovering || binding.composing);
+const confirmAbandon = ref(false);
+const abandonButton = ref<HTMLButtonElement | null>(null);
+const keepDraftButton = ref<HTMLButtonElement | null>(null);
+async function askToAbandon(show: boolean) {
+  if (!binding.current()) return;
+  confirmAbandon.value = show;
+  await nextTick();
+  if (binding.current() && confirmAbandon.value === show) {
+    (show ? keepDraftButton.value : abandonButton.value)?.focus();
+  }
+}
+function abandonDraft() {
+  if (!confirmAbandon.value || binding.abandonBlocked || !binding.current()) return;
+  confirmAbandon.value = false;
+  binding.abandon();
+}
 const editingBlocked = computed(() => blocked.value || !binding.writable() || props.draft.result === "invalidated");
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const fieldFocused = ref(false);
@@ -69,7 +87,7 @@ const menuHistory = computed(() => {
     redo: writable ? binding.history.redo.at(-1) : undefined,
   };
 });
-defineExpose({ field, menuHistory, moveMenuHistory, addInkAt, saveDraft, interruptSketch, containsInkFocus });
+defineExpose({ field, focusDraft, menuHistory, moveMenuHistory, addInkAt, saveDraft, interruptSketch, containsInkFocus });
 
 const notebookLabel = props.notebookLabel;
 const sketch = useEditorSketch(binding, field,
@@ -88,6 +106,20 @@ const sketch = useEditorSketch(binding, field,
   }, notice => props.reportSketch(notice, notebookLabel));
 const commandsUnavailable = computed(() => !sourceIsRaw.value || !!insert.value || !!sketch.edit.value);
 const commandsBlocked = computed(() => editingBlocked.value || commandsUnavailable.value);
+const comparisonOnly = computed(() => props.source !== null &&
+  ["comparison", "external", "publication"].includes(props.draft.result ?? ""));
+const recoveryRefresh = ref<HTMLButtonElement | null>(null);
+function focusDraft() {
+  (comparisonOnly.value ? recoveryRefresh.value : field.value)?.focus({ preventScroll: true });
+}
+watch(comparisonOnly, async (show) => {
+  const target = show ? field.value : recoveryRefresh.value;
+  if (!target || target.ownerDocument.activeElement !== target) return;
+  await nextTick();
+  if (!binding.current() || comparisonOnly.value !== show) return;
+  const owner = target.ownerDocument;
+  if (!owner.activeElement || !owner.activeElement.isConnected || owner.activeElement === owner.body) focusDraft();
+});
 const saveBlocked = computed(() => editingBlocked.value || !!props.draft.result || !!sketch.edit.value || !!insert.value);
 watch(commandsUnavailable, unavailable => {
   if (unavailable) {
@@ -128,8 +160,8 @@ function beginInsert(event?: MouseEvent) {
   const target = binding.sketchTarget;
   if (!input || !target || editingBlocked.value || sketch.edit.value || insert.value) return;
   const document = input.ownerDocument;
-  const trigger = document.activeElement === input ? input
-    : (event?.currentTarget ?? document.activeElement) as HTMLElement | null;
+  const trigger = window.document.activeElement === input ? input
+    : (event?.currentTarget ?? window.document.activeElement) as HTMLElement | null;
   const rect = (sourceIsRaw.value ? textareaInkAnchor(input) : undefined) ?? insertButton.value?.getBoundingClientRect?.();
   const point = event?.detail ? { x: event.clientX, y: event.clientY } : pointer ?? { x: rect?.left ?? 80, y: rect?.bottom ?? 80 };
   open.value = false;
@@ -545,14 +577,19 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
       <button class="primary" :class="{ 'is-pending': saving }" type="button"
         :disabled="saveBlocked"
         @click="saveDraft" :aria-keyshortcuts="keyShortcut('S')">Save</button>
-      <button v-if="draft.result && draft.result !== 'invalidated' && draft.result !== 'comparison'" class="control"
+      <button v-if="!draft.result" class="control" type="button" :disabled="blocked"
+        @click="$emit('refresh')">Check for outside changes</button>
+      <button v-if="draft.result && draft.result !== 'invalidated'" ref="recoveryRefresh" class="control"
         :class="{ 'is-pending': recovering }" type="button"
-        :disabled="recovering || binding.composing" @click="usable() && binding.recover()">Reread original note</button>
-      <button class="control" type="button" :disabled="saving || recovering || binding.composing" @click="usable() && binding.discard()">
+        :disabled="recovering || binding.composing" @click="binding.current() && binding.recover()">{{ draft.result === 'external' || draft.result === 'comparison'
+          ? 'Refresh comparison' : 'Reread original note' }}</button>
+      <button v-if="!binding.publicationPaused" class="control" type="button"
+        :disabled="saving || recovering || binding.composing" @click="binding.current() && binding.discard()">
         {{ draft.result || dirty || binding.composing ? 'Discard changes' : 'Cancel' }}
       </button>
-      <button v-if="binding.discardUnconfirmed" class="control" type="button"
-        :disabled="blocked" @click="binding.closeEditor()">Close editor without clearing recovery</button>
+      <button v-if="binding.publicationPaused || binding.discardUnconfirmed" ref="abandonButton" class="control"
+        type="button" :disabled="binding.abandonBlocked" :aria-expanded="confirmAbandon"
+        @click="askToAbandon(!confirmAbandon)">Abandon local draft</button>
       <button ref="paletteToggle" class="control" type="button" :disabled="commandsBlocked" :aria-expanded="open"
         :aria-controls="id + '-commands'" :aria-keyshortcuts="keyShortcut('Shift+P')"
         @mousedown="keepFieldFocus" @click="togglePalette($event.detail === 0)">Commands</button>
@@ -564,10 +601,18 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
         :disabled="editingBlocked || !binding.sketchTarget || !!insert" :aria-disabled="!!sketch.edit.value"
         :aria-expanded="!!sketch.edit.value" :aria-controls="sketch.edit.value ? id + '-sketch' : undefined"
         @mousedown="keepFieldFocus" @click="addInk">Add Ink</button>
-      <button class="control" type="button" :disabled="blocked || !binding.history.undo.length"
+      <button class="control" type="button" :disabled="editingBlocked || !binding.history.undo.length"
         :aria-keyshortcuts="keyShortcut('Z')" @click="moveHistory(false, true)">Undo</button>
-      <button class="control" type="button" :disabled="blocked || !binding.history.redo.length"
+      <button class="control" type="button" :disabled="editingBlocked || !binding.history.redo.length"
         :aria-keyshortcuts="keyShortcut('Shift+Z')" @click="moveHistory(true, true)">Redo</button>
+    </div>
+    <div v-if="confirmAbandon && (binding.publicationPaused || binding.discardUnconfirmed)"
+      role="group" :aria-labelledby="id + '-abandon-warning'">
+      <p :id="id + '-abandon-warning'">Abandon this open draft? Copy any text you want to keep first.
+        This leaves the original Markdown, any saved recovery copies, and publication history on disk.</p>
+      <button ref="keepDraftButton" class="control" type="button" @click="askToAbandon(false)">Keep local draft</button>
+      <button class="control" type="button" :disabled="binding.abandonBlocked"
+        @click="abandonDraft">Confirm abandon local draft</button>
     </div>
     <p v-if="!sketch.edit.value && sketch.status.value" role="status">{{ sketch.status.value }}</p>
     <div v-if="open" :id="id + '-commands'" ref="palette" class="markdown-commands"
@@ -597,7 +642,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
     </FloatingPanel>
     <InkInsertPicker v-if="insert?.phase === 'pick'" :host="inkHost" :x="insert.x" :y="insert.y"
       @choose="chooseInk" @cancel="closeInsert()" />
-    <div class="edit-split">
+    <div v-if="!comparisonOnly" class="edit-split">
       <div class="edit-source">
         <div v-if="hasInk" class="modes">
           <button class="control" type="button" :aria-pressed="sourceIsRaw" :disabled="!!sketch.edit.value || !!insert"
@@ -623,9 +668,7 @@ function commandShortcut(command: (typeof markdownCommands)[number], aria: boole
           :ink-host="inkHost" :ink-target="binding.sketchTarget" :local-ink="sketch.local.value" :show-ink="showInk" />
       </section>
     </div>
-    <div v-if="external">
-      <h3>Current on-disk source</h3>
-      <NoteReader :content="external.content" mode="source" />
-    </div>
+    <RecoveryComparison v-if="source !== null && (comparisonOnly || external)" :id="id + '-comparison'" :current="external?.content ?? null"
+      :retained="source" label="Your unsaved draft" :original="draft.original" />
   </div>
 </template>

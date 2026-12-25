@@ -28,3 +28,52 @@ index. The store is capped at 64 drafts, 2 MiB per entry including the
 original and draft, and 16 MiB total. History and selection are session
 state. Recovery needs a supported local filesystem that reports file birth
 times. Filesystem backups may retain earlier copies of recovery data.
+
+## Save status and comparison
+
+Use a fresh disposable Notebook and note the platform, filesystem and test
+revision for each run.
+
+- Open two notes in a split, including same-named notes in folders with and
+  without a trailing space. Edit one and leave the other untouched. Expect
+  **Unsaved** even after the local recovery copy is acknowledged, and **Saved**
+  on the other note. Press Cmd+S on macOS or Ctrl+S on Linux in the edited pane.
+  Check that its status goes through **Saving** and its file alone changes.
+- In an external editor, change the file beneath an open RuneKnowledge draft.
+  Return to the window, switch away and back, or choose **Check for outside changes**. Expect **Saving
+  paused**, with current Markdown beside the unsaved draft. Repeat with a
+  same-byte file replacement, a deleted file, and an unsafe replacement.
+  Verify no Save can overwrite, follow or recreate the changed target. Use
+  **Refresh comparison** after another change and check what can be verified.
+- Check BOM, CRLF, mixed endings in the outside version, tabs, combining
+  characters, emoji, trailing whitespace and a missing final newline. Use each
+  explicit Copy button. If clipboard access is denied, use Tab to reach the
+  source, select it and use the platform Copy shortcut. Check the column order
+  in a narrow pane and verify focus stays in the pane that owns the comparison.
+- Delay a comparison while switching tabs, closing a split, or replacing the
+  Notebook. Confirm the prior reply cannot change the visible note, reveal
+  its text or move focus. Reopen the original path to check fresh verification.
+  Switch tabs during a local draft comparison refresh, then try normal quit.
+  With the same checkpoint token, quit should validate the refreshed revision.
+  With a replaced checkpoint, quit should leave the open draft available.
+- Use an acknowledged local copy to exercise crash/restart and clean quit as
+  separate cases. An unacknowledged copy or failed close validation must leave
+  the editor available on a normal quit. A missing or unsafe canonical path
+  can prevent comparison or normal close validation until it can be verified.
+- With seeded synthetic publication evidence, confirm an ambiguous operation
+  produces only scoped metadata and blocks manual Save for its note, including
+  direct IPC. With prepared, exchanged or superseded evidence, review the
+  exact retained Markdown and verify that a replacement pauses Save while a
+  verified unchanged Save succeeds. Replace or remove a paused editor's
+  acknowledged checkpoint from another instance, then confirm that normal
+  quit leaves the draft open. Copy the draft, choose **Abandon local draft**,
+  and confirm to discard the open copy. Check that the original Markdown
+  and any durable recovery evidence are preserved. Repeat when checkpoint
+  storage fails, and verify that a healthy second note still saves and quit works.
+  Repeat with an unreadable checkpoint
+  database and a verifiable publication directory, then with an unverifiable
+  publication directory. Expect manual Save to succeed in the first case and
+  pause in the second. Check the evidence inventory for changes.
+
+The publication cases require seeded fixtures. Standard desktop editing uses
+explicit manual Save and local draft checkpoints.

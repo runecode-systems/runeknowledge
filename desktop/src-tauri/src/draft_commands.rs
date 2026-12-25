@@ -1,4 +1,4 @@
-use runeknowledge::DraftStore;
+use runeknowledge::{DraftStore, PublicationEvidence};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -15,12 +15,37 @@ use crate::{Browser, LocalFs, NoteRead};
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Recovery {
-    Unavailable,
+    Unavailable {
+        #[serde(rename = "publicationSafe")]
+        publication_safe: bool,
+        revision: String,
+        operations: Vec<Operation>,
+    },
+    Paused {
+        revision: String,
+        operations: Vec<Operation>,
+    },
     Ready {
         revision: String,
         token: String,
         draft: Option<Draft>,
+        operations: Vec<Operation>,
     },
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Operation {
+    id: usize,
+    evidence: &'static str,
+}
+
+fn evidence_label(evidence: PublicationEvidence) -> &'static str {
+    match evidence {
+        PublicationEvidence::Prepared => "prepared",
+        PublicationEvidence::Exchanged => "exchanged",
+        PublicationEvidence::Superseded => "superseded",
+        PublicationEvidence::Ambiguous => "ambiguous",
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -31,7 +56,7 @@ pub(crate) struct Draft {
     matches_base: bool,
 }
 
-fn store(app: &AppHandle) -> Result<DraftStore, &'static str> {
+pub(crate) fn store(app: &AppHandle) -> Result<DraftStore, &'static str> {
     let path = app
         .path()
         .app_local_data_dir()
@@ -39,26 +64,153 @@ fn store(app: &AppHandle) -> Result<DraftStore, &'static str> {
     Ok(DraftStore::new(path.join("draft-recovery")))
 }
 
-pub(crate) fn inspect(app: &AppHandle, session: &str, path: &str, note: &mut NoteRead) {
+pub(crate) fn inspect(
+    app: &AppHandle,
+    session: &str,
+    path: &str,
+    note: &mut NoteRead,
+) -> Result<(), &'static str> {
     let Some(revision) = note.draft_revision.take() else {
-        return;
+        return Ok(());
     };
-    let recovery = store(app).and_then(|store| {
-        app.state::<Browser<LocalFs>>()
-            .with_draft_snapshot(session, path, &revision, |snapshot| store.inspect(snapshot))
-    });
-    note.recovery = Some(match recovery {
-        Ok(version) => Recovery::Ready {
-            revision,
-            token: version.token,
-            draft: version.draft.map(|draft| Draft {
-                original: draft.original,
-                source: draft.source,
-                matches_base: draft.matches_base,
-            }),
+    let store = store(app);
+    // Inspect the draft first, then recheck publication evidence even when the
+    // database (or its separate mutation/validation path) is unreadable.
+    note.recovery = Some(app.state::<Browser<LocalFs>>().with_verified_snapshot(
+        session,
+        path,
+        &revision,
+        |snapshot| {
+            let unavailable = |publication_safe, operations| Recovery::Unavailable {
+                publication_safe,
+                revision: revision.clone(),
+                operations,
+            };
+            let Ok(store) = &store else {
+                return Ok(unavailable(false, vec![]));
+            };
+            let (inspection, version) = match store.inspect_recovery(snapshot) {
+                Ok(result) => result,
+                Err(runeknowledge::Error::Stale) => return Err("source_changed"),
+                Err(_) => return Ok(unavailable(false, vec![])),
+            };
+            let ambiguous = inspection
+                .scoped
+                .iter()
+                .any(|(_, evidence)| *evidence == PublicationEvidence::Ambiguous);
+            let operations = inspection
+                .scoped
+                .into_iter()
+                .map(|(id, evidence)| Operation {
+                    id,
+                    evidence: evidence_label(evidence),
+                })
+                .collect();
+            if ambiguous {
+                return Ok(Recovery::Paused {
+                    revision: revision.clone(),
+                    operations,
+                });
+            }
+            Ok(match version {
+                Some(version) => Recovery::Ready {
+                    revision: revision.clone(),
+                    token: version.token,
+                    draft: version.draft.map(|draft| Draft {
+                        original: draft.original,
+                        source: draft.source,
+                        matches_base: draft.matches_base,
+                    }),
+                    operations,
+                },
+                None => unavailable(true, operations),
+            })
         },
-        Err(_) => Recovery::Unavailable,
-    });
+    )?);
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Probe {
+    session: String,
+    path: String,
+    revision: String,
+    same_base: bool,
+    current: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn probe_note(
+    app: AppHandle,
+    session: String,
+    path: String,
+    revision: String,
+) -> Result<Probe, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (same_base, current) = app.state::<Browser<LocalFs>>().with_verified_snapshot(
+            &session,
+            &path,
+            &revision,
+            |snapshot| {
+                let current = snapshot
+                    .reread_for_recovery()
+                    .map_err(|_| "source_changed")?;
+                let same_base = snapshot.same_base(&current);
+                Ok((same_base, (!same_base).then(|| current.source().to_owned())))
+            },
+        )?;
+        Ok(Probe {
+            session,
+            path,
+            revision,
+            same_base,
+            current,
+        })
+    })
+    .await
+    .map_err(|_| "draft_unavailable")?
+}
+
+#[derive(Serialize)]
+pub(crate) struct Comparison {
+    session: String,
+    path: String,
+    revision: String,
+    operation: usize,
+    evidence: &'static str,
+    current: String,
+    retained: String,
+}
+
+#[tauri::command]
+pub(crate) async fn read_recovery_version(
+    app: AppHandle,
+    session: String,
+    path: String,
+    revision: String,
+    operation: usize,
+) -> Result<Comparison, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store(&app)?;
+        let version = app.state::<Browser<LocalFs>>().with_draft_snapshot(
+            &session,
+            &path,
+            &revision,
+            |snapshot| store.compare_retained(snapshot, operation),
+        )?;
+        Ok(Comparison {
+            session,
+            path,
+            revision,
+            operation,
+            evidence: evidence_label(version.evidence),
+            current: version.current,
+            retained: version.retained,
+        })
+    })
+    .await
+    .map_err(|_| "draft_unavailable")?
 }
 
 #[tauri::command]

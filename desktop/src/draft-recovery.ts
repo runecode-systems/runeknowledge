@@ -129,7 +129,7 @@ export function draftCheckpoint(note: Note) {
       try {
         const absent = await mutateDraft(latest, revision, token, null, isCurrent);
         if (retired) throw new Error("Draft ownership ended");
-        return { ...latest, recovery: { status: "ready" as const, revision, token: absent, draft: null } };
+        return { ...latest, recovery: { ...latest.recovery, revision, token: absent, draft: null } };
       } catch (error) {
         if (!retired && error !== "draft_busy") state.failure = "unconfirmed";
         throw error;

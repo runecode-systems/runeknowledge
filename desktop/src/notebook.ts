@@ -33,7 +33,7 @@ export interface SaveRequest {
 
 export function saveNote(request: SaveRequest): Promise<Omit<SaveRequest, "source"> & {
   outcome: "committed" | "unchanged" | "busy" | "precommit_failure" | "stale" | "invalidated"
-    | "unknown" | "committed_durability_unconfirmed";
+    | "unknown" | "committed_durability_unconfirmed" | "publication_paused";
 }> {
   return invoke("save_note", { ...request });
 }
@@ -71,13 +71,33 @@ export function noteBacklinks(session: string, path: string): Promise<Backlinks>
   return invoke("note_backlinks", { session, path });
 }
 
-export type DraftRecovery = { status: "unavailable" } | {
-  status: "ready";
-  revision: string;
-  token: string;
-  draft: { original: string; source: string; matchesBase: boolean } | null;
-};
+export type DraftRecovery = (
+  { status: "unavailable"; publicationSafe: boolean }
+  | { status: "paused" }
+  | { status: "ready"; token: string; draft: { original: string; source: string; matchesBase: boolean } | null }
+) & { revision: string; operations: RecoveryOperation[] };
 
 export function updateDraft(note: Note, revision: string, token: string, source: string | null): Promise<string> {
   return invoke("update_draft", { session: note.session, path: note.path, revision, token, source });
+}
+
+type Evidence = "prepared" | "exchanged" | "superseded" | "ambiguous";
+interface RecoveryOperation { id: number; evidence: Evidence }
+
+export function probeNote(session: string, path: string, revision: string): Promise<{
+  session: string; path: string; revision: string; sameBase: boolean; current: string | null;
+}> {
+  return invoke("probe_note", { session, path, revision });
+}
+
+export function readRecoveryVersion(note: Note, revision: string, operation: number): Promise<{
+  session: string; path: string; revision: string; operation: number;
+  evidence: Evidence; current: string; retained: string;
+}> {
+  return invoke("read_recovery_version", { session: note.session, path: note.path, revision, operation });
+}
+
+export function publicationPaused(note?: Note | null) {
+  return note?.recovery?.status === "paused"
+    || (note?.recovery?.status === "unavailable" && note.recovery.publicationSafe === false);
 }

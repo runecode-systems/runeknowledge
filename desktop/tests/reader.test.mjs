@@ -7,6 +7,7 @@ import "./workspace-split.mjs";
 import "./backlinks.mjs";
 import "./new-note.mjs";
 import "./local-draft-recovery.mjs";
+import "./markdown-resilience.mjs";
 import "./insert-sketch.mjs";
 
 import "./ink-placement.mjs";

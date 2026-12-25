@@ -202,14 +202,19 @@ impl Request {
             &self.base,
             addition,
             checkpoint,
-            |notebook, original, step| {
+            |notebook, step| {
+                let (original, staged) = match step {
+                    ValidationStep::BeforeWrite(original, staged) => (original, Some(staged)),
+                    ValidationStep::BeforeRename(original) => (original, None),
+                    _ => unreachable!("only pinned saves inspect publications"),
+                };
                 if self.directory != identity(&notebook.directory.metadata()?)
                     || self.original != identity(original)
                 {
                     return Err(Error::Stale);
                 }
                 check_collection(notebook)?;
-                if let ValidationStep::BeforeWrite(staged) = step {
+                if let Some(staged) = staged {
                     persist(
                         self.root.parent().unwrap(),
                         &Intent {

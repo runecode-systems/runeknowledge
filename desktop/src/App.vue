@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import DraftRecovery from "./DraftRecovery.vue";
 import DraftEditor from "./DraftEditor.vue";
+import RetainedRecovery from "./RetainedRecovery.vue";
+import { documentStatus } from "./document-status";
 import type { SketchNotice, SketchTarget } from "./sketch-reference";
 import NoteReader from "./NoteReader.vue";
 import NoteHeading from "./NoteHeading.vue";
@@ -15,7 +17,7 @@ import NewNoteDialog from "./NewNoteDialog.vue";
 import NotebookSidebar from "./NotebookSidebar.vue";
 import { notebookFolders, type FolderNavigation } from "./reader";
 import { useSidebarResize } from "./useSidebarResize";
-import { noteBacklinks, type Backlinks, chooseNotebook, readNote, type Note, type Notebook } from "./notebook";
+import { noteBacklinks, type Backlinks, chooseNotebook, publicationPaused, readNote, type Note, type Notebook } from "./notebook";
 
 import { useNotebookDocuments, type EditorDocument } from "./useNotebookDocuments";
 
@@ -56,7 +58,9 @@ async function closeTab(path: string) {
       void open(next);
     }
   }
+  const request = readRequest;
   await nextTick();
+  if (request !== readRequest) return;
   const buttons = reader.value?.querySelectorAll<HTMLButtonElement>(".open-note > button:first-child");
   (buttons?.[Math.min(index, tabs.value.length - 1)] ?? reader.value)?.focus({ preventScroll: true });
 }
@@ -68,8 +72,10 @@ async function closeSplit(restoreFocus = true) {
   const path = besidePath.value;
   resetBeside();
   if (!restoreFocus) return;
+  const request = readRequest;
+  const split = besideRequest;
   await nextTick();
-  if (besidePath.value !== null) return;
+  if (request !== readRequest || split !== besideRequest) return;
   const buttons = reader.value?.querySelectorAll<HTMLButtonElement>(".open-note > button:first-child");
   (buttons?.[tabs.value.indexOf(path ?? "")] ?? reader.value)?.focus();
 }
@@ -141,7 +147,7 @@ const {
   activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
   closeBlocked, closePending, closeError, canCancelClose, cancelClose, closeHint, protectClose, requestClose, editorFormat, besideFormat, noteSwitchHint,
   startEdit, primaryBinding, besideBinding, draftSource, isDirty, source, dirty,
-  restoreDraft, discardRecovery, checkpointStatus,
+  restoreDraft, discardRecovery, retireRecoveryOffers, checkpointStatus, checkExternal,
 } = useNotebookDocuments(selectedPath, besidePath, {
   nextReadOrder,
   invalidateNotebook,
@@ -230,6 +236,7 @@ async function openBeside(path: string) {
     }
   };
   if (doc.draft) {
+    void checkExternal(doc);
     await nextTick();
     if (isCurrent()) restoreSelection(doc, besideEditor.value?.field);
     focusBeside();
@@ -257,10 +264,10 @@ const editButton = ref<HTMLButtonElement | null>(null);
 const primaryRecovery = computed(() => offeredDraft(note.value));
 const besideRecovery = computed(() => offeredDraft(besideDocument.value?.note));
 const canEdit = computed(() => !props.closeGuardUnavailable && !choosing.value && !reading.value
-  && !primaryRecovery.value && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
+  && !primaryRecovery.value && !publicationPaused(note.value) && notebook.value?.diagnosticCount === 0 && !!note.value?.revision && editorFormat.value !== null);
 
 const canEditBeside = computed(() => !props.closeGuardUnavailable && !choosing.value && !invalidated.value
-  && !besideReading.value && !besideRecovery.value && notebook.value?.diagnosticCount === 0
+  && !besideReading.value && !besideRecovery.value && !publicationPaused(besideDocument.value?.note) && notebook.value?.diagnosticCount === 0
   && !!besideDocument.value?.note?.revision && besideFormat.value !== null);
 
 function offeredDraft(current?: Note | null) {
@@ -270,9 +277,12 @@ function offeredDraft(current?: Note | null) {
 async function recoverLocalDraft(doc: EditorDocument, beside = false) {
   if (props.closeGuardUnavailable || choosing.value || invalidated.value) return;
   focusedPane.value = beside ? "beside" : "primary";
+  const request = beside ? besideRequest : readRequest;
   await restoreDraft(doc);
   await nextTick();
-  if (editorInFocus(doc)) (beside ? besideEditor.value?.field : editor.value)?.focus();
+  if (request === (beside ? besideRequest : readRequest) && editorInFocus(doc)) {
+    (beside ? besideEditor.value : primaryEditor.value)?.focusDraft();
+  }
 }
 
 async function edit(beside = false) {
@@ -311,7 +321,15 @@ function reopenAfterDiscard(doc: EditorDocument, path: string) {
   }
 }
 
+function checkVisibleEdits() {
+  if (choosing.value || invalidated.value || closePending.value || window.document.visibilityState === "hidden") return;
+  if (activeDocument.value && !resultsVisible.value) void checkExternal(activeDocument.value);
+  if (besideDocument.value) void checkExternal(besideDocument.value);
+}
+
 onMounted(() => {
+  window.addEventListener("focus", checkVisibleEdits);
+  window.document.addEventListener("visibilitychange", checkVisibleEdits);
   window.addEventListener("pointerdown", usePointerFocus, true);
   window.addEventListener("keydown", useKeyboardFocus, true);
   openButton.value?.focus();
@@ -334,6 +352,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener("focus", checkVisibleEdits);
+  window.document.removeEventListener("visibilitychange", checkVisibleEdits);
   menuDisposed = true;
   if (menuReady.value) {
     menuReady.value = false;
@@ -545,6 +565,7 @@ async function choose() {
   if (choosing.value || hasDrafts.value) return;
   const request = ++chooseRequest;
   choosing.value = true;
+  retireRecoveryOffers();
   let opened = false;
 
   try {
@@ -584,6 +605,7 @@ async function open(path: string, fromTab = false) {
     || (invalidated.value && !findDocument(path)?.draft)) return;
   if (path === besidePath.value) {
     focusedPane.value = "beside";
+    if (besideDocument.value) void checkExternal(besideDocument.value);
     const field = besideEditor.value?.field;
     if (field) field.focus({ preventScroll: true });
     else besidePane.value?.focus();
@@ -593,16 +615,13 @@ async function open(path: string, fromTab = false) {
   const doc = documentFor(path);
   const focusDraft = fromTab && besidePath.value !== null;
   if (draft.value && selectedPath.value === path) {
+    void checkExternal(doc);
     if (focusDraft) editor.value?.focus({ preventScroll: true });
     return;
   }
   const origin = activeDocument.value;
   if (origin?.draft) {
     rememberSelection(origin, editor.value);
-  } else if (origin && origin !== doc) {
-    // Clean tabs reread after the user leaves their view.
-    origin.note = null;
-    origin.status = "";
   }
 
   const request = ++readRequest;
@@ -612,7 +631,8 @@ async function open(path: string, fromTab = false) {
   mode.value = "read";
   if (reader.value) reader.value.scrollTop = 0;
   noteError.value = "";
-  if (doc.draft || (origin !== doc && doc.status && doc.note)) {
+  if (doc.draft) {
+    void checkExternal(doc);
     reading.value = false;
     await nextTick();
     if (isCurrent()) {
@@ -714,12 +734,11 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
       <section ref="reader" class="reading-pane" tabindex="0" aria-label="Note contents">
         <div class="reading-column" :class="{ 'wide-reading': draft || besidePath !== null }">
           <nav v-if="tabs.length" class="open-notes" aria-label="Open notes">
-            <span v-if="hasDrafts" id="draft-tab-hint" hidden>Has a draft</span>
             <div v-for="path in tabs" :key="path" class="open-note">
               <button class="control" type="button" :disabled="choosing || composing"
                 :aria-current="(focusedPane === 'beside' ? besidePath : selectedPath) === path ? 'true' : undefined"
-                :aria-label="'Switch to ' + path" :aria-describedby="findDocument(path)?.draft ? 'draft-tab-hint' : undefined"
-                @click="open(path, true)"><bdi class="path-label">{{ path }}</bdi><span v-if="findDocument(path)?.draft"> (draft)</span></button>
+                :aria-label="'Switch to ' + path" :aria-description="documentStatus(findDocument(path)) || undefined"
+                @click="open(path, true)"><bdi class="path-label">{{ path }}</bdi><span v-if="documentStatus(findDocument(path))" class="muted"> · {{ documentStatus(findDocument(path)) }}</span></button>
               <button class="control" type="button" :disabled="choosing || composing || !!findDocument(path)?.draft"
                 :aria-label="'Close tab ' + path" @click="closeTab(path)">×</button>
             </div>
@@ -739,15 +758,19 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           <NotebookSearch ref="searchView" :state="searchState" :navigation-blocked="navigationBlocked" />
           <template v-if="!resultsVisible">
             <NoteHeading v-if="selectedPath !== null" :path="selectedPath" :notebook-label="notebook.label">
+              <span v-if="documentStatus(activeDocument)" class="muted" role="status">{{ documentStatus(activeDocument) }}</span>
               <NoteActions v-if="note || draft" :key="selectedPath" :path="selectedPath" :paths="notebook.paths"
                 :disabled="splitUnavailable" :split="splitWith" />
             </NoteHeading>
             <p v-if="saveStatus" role="status">{{ saveStatus }}</p>
-            <p v-if="activeDocument && checkpointStatus(activeDocument)" role="status">{{ checkpointStatus(activeDocument) }}</p>
+            <RetainedRecovery v-if="draft && external" id="primary-edit-retained" :note="external"
+              :blocked="choosing || !!activeDocument?.recovering" @refresh="primaryBinding?.recover()"
+              @invalidate="origin => !choosing && origin === external && invalidateNotebook()" />
+            <p v-if="activeDocument && checkpointStatus(activeDocument)" class="muted">{{ checkpointStatus(activeDocument) }}</p>
             <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
               ref="primaryEditor" id="source-draft" :ink-host="inkHost" :activate-pane="() => focusedPane = 'primary'" :binding="primaryBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
-              :draft="draft" :source="source" :external="external" :dirty="dirty"
-              :saving="activeDocument.saving" :recovering="activeDocument.recovering" />
+              :draft="draft" :source="source" :external="activeDocument.observed ?? external" :dirty="dirty"
+              :saving="activeDocument.saving" :recovering="activeDocument.recovering" @refresh="checkExternal(activeDocument, true)" />
             <p v-else-if="reading" role="status">Reading note…</p>
             <div v-else-if="noteError" role="alert">
               <p>{{ noteError }} You can retry or reopen the Notebook.</p>
@@ -755,6 +778,9 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
                 :aria-disabled="choosing || !!draft" :disabled="!!draft" @click="retry(selectedPath)">Retry note</button>
             </div>
             <template v-else-if="note && activeDocument">
+              <RetainedRecovery :key="note.session + ':' + selectedPath" id="primary-retained" :note="note"
+                :blocked="choosing" @refresh="open(note.path)"
+                @invalidate="origin => !choosing && origin === note && invalidateNotebook()" />
               <DraftRecovery v-if="primaryRecovery" :matches-base="primaryRecovery.matchesBase" :busy="activeDocument.recovering || choosing"
                 :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(activeDocument)"
                 @discard="discardRecovery(activeDocument)" />
@@ -798,25 +824,34 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
           <section v-if="besidePath !== null" :key="besidePath" ref="besidePane"
             class="beside-note" tabindex="0" :aria-label="besidePath" @focusin.stop="focusedPane = 'beside'"
             @focusout="leavePane($event, besideEditor)">
-            <NoteHeading :path="besidePath" :notebook-label="notebook.label" />
+            <NoteHeading :path="besidePath" :notebook-label="notebook.label">
+              <span v-if="documentStatus(besideDocument)" class="muted" role="status">{{ documentStatus(besideDocument) }}</span>
+            </NoteHeading>
             <div class="modes">
               <button type="button" class="control" :disabled="besideDocument?.composing" @click="closeSplit()">Close split</button>
               <button v-if="canEditBeside && !besideDocument?.draft" type="button" class="control"
                 ref="besideEditButton" @click="edit(true)">Edit Source</button>
             </div>
             <p v-if="besideDocument?.status" role="status">{{ besideDocument.status }}</p>
-            <p v-if="besideDocument && checkpointStatus(besideDocument)" role="status">{{ checkpointStatus(besideDocument) }}</p>
+            <RetainedRecovery v-if="besideDocument?.draft && besideDocument.external"
+              id="beside-edit-retained" :note="besideDocument.external"
+              :blocked="choosing || besideDocument.recovering" @refresh="besideBinding?.recover()"
+              @invalidate="origin => !choosing && origin === besideDocument?.external && invalidateNotebook()" />
+            <p v-if="besideDocument && checkpointStatus(besideDocument)" class="muted">{{ checkpointStatus(besideDocument) }}</p>
             <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
               ref="besideEditor" id="beside-source-draft" :ink-host="inkHost" :activate-pane="() => focusedPane = 'beside'" :binding="besideBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
-              :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.external"
+              :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.observed ?? besideDocument.external"
               :saving="besideDocument.saving" :recovering="besideDocument.recovering"
-              :dirty="isDirty(besideDocument)" />
+              :dirty="isDirty(besideDocument)" @refresh="checkExternal(besideDocument, true)" />
             <p v-else-if="besideReading" role="status">Reading note…</p>
             <div v-else-if="besideError" role="alert">
               <p>Could not read this note.</p>
               <button type="button" class="control" @click="openBeside(besidePath)">Retry beside note</button>
             </div>
             <template v-else-if="besideDocument?.note">
+              <RetainedRecovery id="beside-retained" :note="besideDocument.note" :blocked="choosing"
+                @refresh="openBeside(besidePath)"
+                @invalidate="origin => !choosing && origin === besideDocument?.note && invalidateNotebook()" />
               <DraftRecovery v-if="besideRecovery" :matches-base="besideRecovery.matchesBase" :busy="besideDocument.recovering || choosing"
                 :can-recover="!closeGuardUnavailable" @recover="recoverLocalDraft(besideDocument, true)"
                 @discard="discardRecovery(besideDocument)" />
