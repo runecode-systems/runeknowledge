@@ -68,3 +68,17 @@ Within one Notebook, ambiguous evidence preserves both versions and pauses the
 affected note's checkpoint inspection, updates, shutdown pinning, and discard.
 A second note can still checkpoint, inspect, pin, and discard its own draft in
 the shared store, including after reopening it.
+
+The desktop manual Save guard checks scoped evidence while holding the store,
+Notebook and note parent locks. Fixture coverage for the guard and comparison
+reader does not qualify production publication. The final replacement step
+needs a primitive that atomically rejects a substituted directory, symlink,
+special file, hard link or alias at the exchange boundary. An exchange that can
+displace any of those targets remains disqualified even with preflight checks
+and attempted rollback. Manual Save retains its existing final check/rename
+race against noncooperating external writers.
+
+Record synthetic recovery, real native publication, desktop interoperability,
+and power-loss durability separately. Real native publication and power-loss
+qualification are open. See [desktop draft recovery](desktop-draft-recovery.md)
+for the desktop checklist.

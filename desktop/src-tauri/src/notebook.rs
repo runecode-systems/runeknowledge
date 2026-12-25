@@ -5,7 +5,7 @@ mod search;
 mod sketch;
 
 pub(crate) use backlinks::BacklinkReply;
-use runeknowledge::EditableSource;
+use runeknowledge::{DraftStore, EditableSource};
 pub(crate) use search::{SearchReply, SourceReply};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -67,6 +67,7 @@ pub(crate) enum SaveOutcome {
     Unchanged,
     Busy,
     PrecommitFailure,
+    PublicationPaused,
     Stale,
     Invalidated,
     Unknown,
@@ -396,6 +397,7 @@ impl<F: NotebookFs> Browser<F> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn save(
         &self,
         session: &str,
@@ -403,9 +405,36 @@ impl<F: NotebookFs> Browser<F> {
         revision: &str,
         source: &str,
     ) -> SaveOutcome {
+        self.save_using(session, path, revision, |snapshot| {
+            snapshot.save(source).map(Some)
+        })
+    }
+
+    pub(crate) fn save_guarded(
+        &self,
+        session: &str,
+        path: &str,
+        revision: &str,
+        source: &str,
+        store: Option<&DraftStore>,
+    ) -> SaveOutcome {
+        self.save_using(session, path, revision, |snapshot| {
+            store.map_or(Ok(None), |store| store.save_manual(snapshot, source))
+        })
+    }
+
+    fn save_using(
+        &self,
+        session: &str,
+        path: &str,
+        revision: &str,
+        writer: impl FnOnce(
+            &EditableSource,
+        ) -> Result<Option<runeknowledge::Save>, runeknowledge::Error>,
+    ) -> SaveOutcome {
         match self.operation() {
             Ok(_operation) => self
-                .save_exclusive(session, path, revision, source)
+                .save_exclusive(session, path, revision, writer)
                 .unwrap_or(SaveOutcome::Unknown),
             Err(Error::PickerBusy) => SaveOutcome::Busy,
             Err(_) => SaveOutcome::Unknown,
@@ -417,7 +446,9 @@ impl<F: NotebookFs> Browser<F> {
         session: &str,
         path: &str,
         revision: &str,
-        source: &str,
+        writer: impl FnOnce(
+            &EditableSource,
+        ) -> Result<Option<runeknowledge::Save>, runeknowledge::Error>,
     ) -> Result<SaveOutcome, Error> {
         use runeknowledge::{Error as WriterError, Save};
 
@@ -450,9 +481,10 @@ impl<F: NotebookFs> Browser<F> {
         let mut snapshot = state.snapshots.remove(path).unwrap();
         state.saving = Some(path.to_owned());
         drop(state);
-        let outcome = match snapshot.source.save(source) {
-            Ok(Save::Committed) => SaveOutcome::Committed,
-            Ok(Save::Unchanged) => SaveOutcome::Unchanged,
+        let outcome = match writer(&snapshot.source) {
+            Ok(None) => SaveOutcome::PublicationPaused,
+            Ok(Some(Save::Committed)) => SaveOutcome::Committed,
+            Ok(Some(Save::Unchanged)) => SaveOutcome::Unchanged,
             Err(WriterError::Busy) => SaveOutcome::Busy,
             Err(WriterError::Io(_)) => SaveOutcome::PrecommitFailure,
             Err(WriterError::Stale | WriterError::Invalid(_)) => SaveOutcome::Stale,
@@ -465,7 +497,10 @@ impl<F: NotebookFs> Browser<F> {
         // the displayed revision can authorize the next edit.
         snapshot.consumed = !matches!(
             outcome,
-            SaveOutcome::Unchanged | SaveOutcome::Busy | SaveOutcome::PrecommitFailure
+            SaveOutcome::Unchanged
+                | SaveOutcome::Busy
+                | SaveOutcome::PrecommitFailure
+                | SaveOutcome::PublicationPaused
         );
         let mut state = self.state()?;
         state.saving = None;
@@ -479,6 +514,7 @@ impl<F: NotebookFs> Browser<F> {
             state.search = search::SearchState::default();
             return Ok(SaveOutcome::Invalidated);
         }
+        snapshot.ticket = ticket;
         state.snapshots.insert(path.to_owned(), snapshot);
         Ok(outcome)
     }

@@ -187,11 +187,13 @@ export interface EditorBinding {
   get text(): string;
   get composing(): boolean;
   get discardUnconfirmed(): boolean;
+  get publicationPaused(): boolean;
+  get abandonBlocked(): boolean;
   history: { undo: TextTransaction[]; redo: TextTransaction[] };
   update(state: EditorState): void;
   compose(value: boolean, committed?: string | null): void;
   save(): Promise<void>;
   recover(): Promise<void>;
   discard(): void;
-  closeEditor(): void;
+  abandon(): void;
 }

@@ -176,6 +176,90 @@ impl DraftStore {
             .ok_or(Error::Stale)
     }
 
+    /// Inspect both recovery layers under one store lock. A checkpoint database
+    /// failure does not erase the independently verified publication result.
+    #[doc(hidden)]
+    pub fn inspect_recovery(
+        &self,
+        note: &EditableSource,
+    ) -> Result<(PublicationInspection, Option<DraftVersion>), Error> {
+        let directory = self.directory_for(note)?;
+        let _lock = DirectoryLock::acquire(&directory)?;
+        let key = binding_key(&note.binding, false)?;
+        let (scoped, unscoped) = self.classify(&note.binding, &directory, &key, false, || {})?;
+        let inspection = PublicationInspection {
+            scoped: scoped
+                .into_iter()
+                .map(|entry| (entry.id, entry.layout))
+                .collect(),
+            unscoped,
+        };
+        let version = if inspection
+            .scoped
+            .iter()
+            .any(|(_, evidence)| *evidence == PublicationEvidence::Ambiguous)
+        {
+            None
+        } else {
+            (|| {
+                let (_, generation) = identity(note)?;
+                let db = Database::read(&directory)?;
+                db.require_exact_spelling(&note.binding, &key)?;
+                Ok::<_, Error>(db.version(note, &key, &generation))
+            })()
+            .ok()
+        };
+        if !note.same_base(&note.reread_for_recovery()?) {
+            return Err(Error::Stale);
+        }
+        self.check_publication_directory(&note.binding, &directory)?;
+        Ok((inspection, version))
+    }
+
+    #[doc(hidden)]
+    pub fn compare_retained(
+        &self,
+        note: &EditableSource,
+        operation: usize,
+    ) -> Result<super::RetainedComparison, Error> {
+        let binding = &note.binding;
+        let directory = self.publication_directory(binding)?;
+        let _lock = DirectoryLock::acquire(&directory)?;
+        let key = binding_key(binding, false)?;
+        let entry = self
+            .classify(binding, &directory, &key, false, || {})?
+            .0
+            .into_iter()
+            .find(|entry| entry.id == operation)
+            .ok_or(Error::Stale)?;
+        let bytes = entry.bytes.ok_or(Error::Stale)?;
+        let retained =
+            String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
+        let current = note.reread_for_recovery()?;
+        if !note.same_base(&current) {
+            return Err(Error::Stale);
+        }
+        // Tie the result to the same retained slot after verifying the current note.
+        let verified = self
+            .classify(binding, &directory, &key, false, || {})?
+            .0
+            .into_iter()
+            .any(|latest| {
+                latest.id == operation
+                    && latest.layout == entry.layout
+                    && latest.bytes.as_deref() == Some(retained.as_bytes())
+            });
+        if !verified || !current.same_base(&note.reread_for_recovery()?) {
+            return Err(Error::Stale);
+        }
+        self.check_publication_directory(binding, &directory)?;
+        Ok(super::RetainedComparison {
+            current: current.source,
+            retained,
+            evidence: entry.layout,
+        })
+    }
+
     fn inspect_publications_with(
         &self,
         root: &Path,
@@ -184,8 +268,16 @@ impl DraftStore {
         before_classification: impl FnOnce(),
     ) -> Result<PublicationInspection, Error> {
         let binding = NotePath::open(root, directory, path)?;
-        let key = binding_key(&binding, true)?;
-        let directory = match self.publication_directory(&binding) {
+        self.inspect_bound_publications(&binding, before_classification)
+    }
+
+    fn inspect_bound_publications(
+        &self,
+        binding: &NotePath,
+        before_classification: impl FnOnce(),
+    ) -> Result<PublicationInspection, Error> {
+        let key = binding_key(binding, true)?;
+        let directory = match self.publication_directory(binding) {
             Ok(directory) => directory,
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(PublicationInspection::default());
@@ -194,7 +286,7 @@ impl DraftStore {
         };
         let _lock = DirectoryLock::acquire(&directory)?;
         let (scoped, unscoped) =
-            self.classify(&binding, &directory, &key, true, before_classification)?;
+            self.classify(binding, &directory, &key, true, before_classification)?;
         Ok(PublicationInspection {
             scoped: scoped
                 .into_iter()
@@ -222,6 +314,27 @@ impl DraftStore {
         Ok(())
     }
 
+    pub(super) fn require_manual_save_safety(
+        &self,
+        binding: &NotePath,
+        directory: &File,
+        key: &[u8],
+        replacing: bool,
+        during_inspection: impl FnOnce(),
+    ) -> Result<(), Error> {
+        let (scoped, _) = self.classify(binding, directory, key, false, during_inspection)?;
+        // A manual rename would detach verified receipts from the live inode.
+        if scoped
+            .iter()
+            .any(|entry| replacing || entry.layout == PublicationEvidence::Ambiguous)
+        {
+            return Err(Error::Unknown(io::Error::other(
+                "retained publication evidence prevents manual save",
+            )));
+        }
+        Ok(())
+    }
+
     fn classify(
         &self,
         binding: &NotePath,
@@ -239,7 +352,7 @@ impl DraftStore {
         Ok(result)
     }
 
-    fn publication_directory(&self, binding: &NotePath) -> Result<File, Error> {
+    pub(super) fn publication_directory(&self, binding: &NotePath) -> Result<File, Error> {
         binding.check()?;
         Ok(private_directory(
             &self.directory,

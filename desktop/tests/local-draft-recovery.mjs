@@ -121,9 +121,9 @@ for (const [change, replacement] of [
     command(ui, "read_note").resolve(latest);
     await reviewing;
     await turn();
-    const compared = ui.nodes().find(node => node.tag === "textarea" && primary.contains(node));
-    assert.equal(compared.value, replacement.source.slice(1).replaceAll("\r\n", "\n"));
-    assert.equal(compared.props.readonly, true);
+    assert.ok(ui.nodes().some(node => node.tag === "pre" && primary.contains(node)
+      && node.text === replacement.source && node.props.tabindex === "0"));
+    assert.ok(!ui.nodes().some(node => node.tag === "textarea" && primary.contains(node)));
     assert.equal(ui.calls.length, 0);
   });
 }
@@ -137,16 +137,15 @@ test("changed original opens a copyable comparison and discard waits for acknowl
   assert.equal(ui.calls.length, 0);
   await recover(ui, version("verified", "d4", offered(false)), "External\r\nchange\n", null);
   assert.equal(ui.calls.length, 0);
-  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
-  assert.equal(field(ui).props.readonly, true);
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === source));
   assert.equal(ui.button("Save").props.disabled, true);
-  assert.ok(ui.nodes().some(node => node.text === "Current on-disk source"));
+  assert.ok(ui.nodes().some(node => node.text === "Current on-disk Markdown"));
   ui.button("Discard changes").props.onClick();
   await turn();
   const lost = command(ui, "update_draft");
   lost.reject("draft_conflict");
   await turn();
-  assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === source));
   assert.ok(ui.nodes().some(node => node.text.includes("Could not confirm discard")));
   ui.button("Discard changes").props.onClick();
   await turn();
@@ -237,16 +236,11 @@ test("reviewing a changed draft opens a read-only comparison in the beside pane"
   const beside = ui.nodes().find(node => node.props.class === "beside-note");
   assert.equal(primary.props["aria-label"], "A.md");
   assert.equal(beside.props["aria-label"], "B.md");
-  const draft = ui.nodes().find(node => node.props.id === "beside-source-draft");
-  assert.ok(draft && beside.contains(draft));
-  assert.equal(draft.value, "first\nrecovered 🧭  ");
-  assert.equal(draft.props.readonly, true);
-  const diskSource = ui.nodes().find(node => node.tag === "pre" && node.props["aria-label"] === "Markdown source");
-  assert.ok(beside.contains(diskSource));
-  assert.equal(diskSource.text, currentSource);
-  assert.ok(!ui.nodes().some(node => node.tag === "textarea" && primary.contains(node)));
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === source && beside.contains(node)));
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === currentSource && beside.contains(node)));
+  assert.ok(!ui.nodes().some(node => node.tag === "textarea"));
   assert.equal(ui.button("Save").props.disabled, true);
-  assert.equal(ui.focused, draft);
+  assert.equal(ui.focused, ui.button("Refresh comparison"));
   assert.equal(ui.calls.length, 0);
 });
 
@@ -294,7 +288,8 @@ for (const outcome of ["stale", "unknown"]) {
     discard.reject("draft_conflict");
     await turn();
     assert.equal(field(ui).value, "first\nrecovered 🧭  ");
-    ui.button("Close editor without clearing recovery").props.onClick();
+    await ui.button("Abandon local draft").props.onClick();
+    ui.button("Confirm abandon local draft").props.onClick();
     const latest = { ...note, revision: "latest", content: "latest on disk",
       recovery: version("latest", "d10", { ...newer, source: "latest recovery" }) };
     command(ui, "read_note").resolve(latest);
@@ -338,7 +333,7 @@ test("IME, undo and redo coalesce behind a checkpoint and Save fences the latest
   const second = command(ui, "update_draft");
   assert.equal(second.args.token, "d1");
   assert.equal(second.args.source, "base東京!");
-  assert.ok(ui.nodes().some(node => node.text.includes("Keeping a local recovery copy")));
+  assert.ok(!ui.nodes().some(node => node.text === "Saved."));
   second.resolve("d2");
   await turn();
   const save = command(ui, "save_note");
@@ -374,7 +369,8 @@ test("an unacknowledged checkpoint does not block Save and stale cleanup leaves 
   await saving;
   assert.ok(ui.nodes().some(node => node.text.includes("cleanup could not be confirmed")));
   await recover(ui, version("verified", "d9", newer), "final");
-  assert.equal(field(ui).value, newer.source);
+  assert.equal(field(ui), undefined);
+  assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === newer.source));
 });
 
 test("explicit discard on reopen never submits canonical Markdown", async t => {
@@ -590,7 +586,8 @@ test("a background editor's failed discard reread leaves the selected note open"
   await turn();
   command(ui, "update_draft").reject("draft_conflict");
   await turn();
-  ui.button("Close editor without clearing recovery").props.onClick();
+  await ui.button("Abandon local draft").props.onClick();
+  ui.button("Confirm abandon local draft").props.onClick();
   const reread = command(ui, "read_note");
   const opening = ui.button("B.md").props.onClick();
   command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "b", content: "Selected note body" });
@@ -853,4 +850,209 @@ for (const late of ["Save", "Save reread", "offered recovery reread"]) {
     await pending;
     assert.equal(recoveredSourceReads, 0, "read the source of a retired recovery reply");
   });
+}
+
+for (const stored of ["failed", "removed", "replaced"]) {
+  test(`paused draft survives a ${stored} checkpoint until explicit abandonment`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    let copied;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      async writeText(text) { copied = text; },
+    } });
+    t.after(() => {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else delete navigator.clipboard;
+    });
+    await reopen(ui, version("fresh", "d4", offered()), original, "fresh", ["A.md", "B.md"]);
+    await recover(ui, version("verified", "d4", offered()));
+    const expected = "\uFEFFcurrent local";
+    editInput(field(ui), "insertText", "current local", 13);
+    await turn();
+    const checkpoint = command(ui, "update_draft");
+    assert.equal(checkpoint.args.source, expected);
+    if (stored === "failed") checkpoint.reject("storage failed");
+    else checkpoint.resolve("d5");
+    await turn();
+
+    const saving = ui.button("Save").props.onClick();
+    const save = command(ui, "save_note");
+    save.resolve({ ...save.args, outcome: "publication_paused" });
+    await saving;
+    assert.equal(ui.button("Undo").props.disabled, true);
+    assert.equal(ui.button("Redo").props.disabled, true);
+    assert.ok(!ui.nodes().some(node => node.text === "Close editor and keep recovery"));
+    assert.equal(ui.protectClose(), stored === "failed");
+    const quitting = ui.requestClose();
+    if (stored !== "failed") {
+      const close = command(ui, "close_with_drafts");
+      assert.deepEqual(close.args.checkpoints, [{ ...checkpoint.args, token: "d5" }]);
+      close.reject("draft_conflict");
+      await turn();
+      command(ui, "cancel_draft_close").resolve(true);
+    }
+    await quitting;
+    assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === expected));
+
+    const copy = ui.button("Copy Your unsaved draft");
+    await copy.props.onClick({ currentTarget: copy });
+    assert.equal(copied, expected);
+    await ui.button("Abandon local draft").props.onClick();
+    assert.equal(ui.focused, ui.button("Keep local draft"));
+    await ui.button("Keep local draft").props.onClick();
+    assert.equal(ui.focused, ui.button("Abandon local draft"));
+    assert.ok(ui.nodes().some(node => node.tag === "pre" && node.text === expected));
+    assert.equal(ui.calls.length, 0);
+
+    const opening = ui.button("B.md").props.onClick();
+    command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "b", content: "healthy B",
+      recovery: version("b", "b0") });
+    await opening;
+    await ui.button("Edit Source").props.onClick();
+    editInput(field(ui), "insertText", "B draft", 7);
+    await turn();
+    const bCheckpoint = command(ui, "update_draft");
+    bCheckpoint.resolve("b1");
+    await turn();
+    await ui.button("Switch to A.md").props.onClick();
+    await ui.button("Abandon local draft").props.onClick();
+    ui.button("Confirm abandon local draft").props.onClick();
+    const read = command(ui, "read_note");
+    assert.equal(read.args.path, "A.md");
+    const history = [{ id: 4, evidence: "superseded" }];
+    const durable = stored === "removed" ? null : stored === "replaced"
+      ? { ...offered(), source: "Other instance draft" } : offered();
+    read.resolve({ session: "2", path: "A.md", revision: "after", content: original,
+      recovery: { ...version("after", "other", durable), operations: history } });
+    await turn();
+    assert.equal(field(ui), undefined);
+    assert.equal(ui.nodes().some(node => node.text === "Recover draft"), !!durable);
+    assert.ok(ui.button("Review Earlier verified Markdown"));
+    assert.ok(!ui.nodes().some(node => node.text === expected));
+    await ui.button("Switch to B.md").props.onClick();
+    assert.equal(field(ui).value, "B draft");
+
+    const closing = ui.requestClose();
+    const close = command(ui, "close_with_drafts");
+    assert.deepEqual(close.args.checkpoints, [{ ...bCheckpoint.args, token: "b1" }]);
+    close.resolve();
+    await closing;
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+for (const switched of [false, true]) {
+  for (const token of ["d4", "d9", ...(switched ? ["late error"] : [])]) {
+    test(`comparison refresh fences close authorization (switched=${switched}, token=${token})`, async t => {
+      const ui = mount();
+      t.after(() => ui.unmount());
+      const content = "outside\r\nedit\n";
+      await reopen(ui, version("fresh", "d4", offered(false)), content, null, ["A.md", "B.md"]);
+      await recover(ui, version("verified", "d4", offered(false)), content, null);
+      const refreshing = ui.button("Refresh comparison").props.onClick();
+      const read = command(ui, "read_note");
+      let focus;
+      if (switched) {
+        const opening = ui.button("B.md").props.onClick();
+        command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "b", content: "healthy B" });
+        await opening;
+        ui.button("Edit Source").focus();
+        focus = ui.focused;
+        assert.equal(ui.protectClose(), true);
+      }
+      if (token === "late error") read.reject("inactive_session");
+      else read.resolve({ session: "2", path: "A.md", revision: null, content: "new A bytes",
+        recovery: version("refreshed", token, offered(false)) });
+      await refreshing;
+      if (switched) {
+        assert.ok(ui.nodes().some(node => node.text === "healthy B"));
+        assert.ok(!ui.nodes().some(node => ["new A bytes", source,
+          "Review the current on-disk source alongside your draft."].includes(node.text)));
+        assert.equal(ui.focused, focus);
+      }
+      assert.equal(ui.protectClose(), token !== "d4");
+      const close = ui.requestClose();
+      if (token === "d4") {
+        const call = command(ui, "close_with_drafts");
+        assert.deepEqual(call.args.checkpoints, [
+          { session: "2", path: "A.md", revision: "refreshed", token, source },
+        ]);
+        call.resolve();
+      }
+      await close;
+      assert.equal(ui.calls.length, 0);
+    });
+  }
+}
+
+test("comparison refresh cannot reauthorize a draft after Notebook replacement", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const content = "outside";
+  await reopen(ui, version("fresh", "d4", offered(false)), content, null, ["A.md", "B.md"]);
+  await recover(ui, version("verified", "d4", offered(false)), content, null);
+  const refreshing = ui.button("Refresh comparison").props.onClick();
+  const retired = command(ui, "read_note");
+  const opening = ui.button("B.md").props.onClick();
+  command(ui, "read_note").reject("notebook_changed");
+  await opening;
+  // The editor stays busy until the lost reply times out. The native request
+  // can still complete after the invalidated draft is dismissed.
+  t.mock.timers.tick(10_000);
+  await refreshing;
+  await ui.button("Switch to A.md").props.onClick();
+  ui.button("Discard changes").props.onClick();
+  await turn();
+
+  const replacing = ui.button("Open Notebook").props.onClick();
+  command(ui, "choose_notebook").resolve(selection("3", ["B.md"]));
+  await replacing;
+  const replacement = ui.button("B.md").props.onClick();
+  command(ui, "read_note").resolve({ session: "3", path: "B.md", revision: "b", content: "healthy B" });
+  await replacement;
+  const unexpected = () => assert.fail("inspected retired A bytes or checkpoint");
+  retired.resolve({ session: "2", path: "A.md", revision: null,
+    get content() { return unexpected(); }, get recovery() { return unexpected(); } });
+  await turn();
+  assert.ok(ui.nodes().some(node => node.text === "healthy B"));
+  assert.ok(ui.button("Edit Source"));
+  assert.equal(ui.protectClose(), false);
+  assert.equal(ui.calls.length, 0);
+});
+
+for (const reject of [false, true]) {
+  for (const cancel of [false, true]) {
+    test(`picker retires a pending recovery offer (reject=${reject}, cancel=${cancel})`, async t => {
+      const ui = mount();
+      t.after(() => ui.unmount());
+      await reopen(ui, version("fresh", "d4", offered()));
+      const restoring = ui.button("Recover draft").props.onClick();
+      const recovery = command(ui, "read_note");
+      const choosing = ui.button("Open Notebook").props.onClick();
+      const picker = command(ui, "choose_notebook");
+      const reply = { session: "2", path: "A.md", revision: "verified", content: original,
+        recovery: version("verified", "d4", offered()) };
+      if (reject) recovery.reject("inactive_session");
+      else recovery.resolve(reply);
+      await restoring;
+      assert.equal(field(ui), undefined);
+      assert.ok(!ui.nodes().some(node => node.tag === "pre" && node.text === source));
+      picker.resolve(cancel ? null : selection("3", ["B.md"]));
+      await choosing;
+      if (cancel) {
+        // The dismissed picker permits a new verification of the same offer.
+        await recover(ui, reply.recovery);
+        assert.equal(field(ui).value, "first\nrecovered 🧭  ");
+      } else {
+        const opening = ui.button("B.md").props.onClick();
+        command(ui, "read_note").resolve({ session: "3", path: "B.md", revision: "new", content: "healthy B" });
+        await opening;
+        assert.ok(ui.button("Edit Source"));
+        assert.equal(field(ui), undefined);
+      }
+      assert.equal(ui.calls.length, 0);
+    });
+  }
 }

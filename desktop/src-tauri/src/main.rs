@@ -98,7 +98,7 @@ async fn read_note(
             .state::<Browser<LocalFs>>()
             .read_ordered(&session, path.clone(), order, recover.as_deref())
             .map_err(error_code)?;
-        draft_commands::inspect(&app, &session, &path, &mut note);
+        draft_commands::inspect(&app, &session, &path, &mut note)?;
         Ok(NoteResponse {
             session,
             path,
@@ -138,7 +138,7 @@ async fn show_source(
             .state::<Browser<LocalFs>>()
             .show_source(&session, generation, ordinal, order)
             .map_err(error_code)?;
-        draft_commands::inspect(&app, &session, &reply.path, &mut reply.note);
+        draft_commands::inspect(&app, &session, &reply.path, &mut reply.note)?;
         Ok(reply)
     })
     .await
@@ -177,9 +177,14 @@ async fn save_note(
     source: String,
 ) -> Result<SaveResponse, &'static str> {
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome = app
-            .state::<Browser<LocalFs>>()
-            .save(&session, &path, &revision, &source);
+        let store = draft_commands::store(&app).ok();
+        let outcome = app.state::<Browser<LocalFs>>().save_guarded(
+            &session,
+            &path,
+            &revision,
+            &source,
+            store.as_ref(),
+        );
         SaveResponse {
             session,
             path,
@@ -223,7 +228,8 @@ async fn create_new_note(
         let mut reply = app
             .state::<Browser<LocalFs>>()
             .create_new_note(&session, &token, &name, order)?;
-        draft_commands::inspect(&app, &session, &reply.path, &mut reply.note);
+        draft_commands::inspect(&app, &session, &reply.path, &mut reply.note)
+            .map_err(|_| "creation_uncertain")?;
         Ok(reply)
     })
     .await
@@ -244,6 +250,8 @@ fn main() {
             cancel_new_note,
             create_new_note,
             draft_commands::update_draft,
+            draft_commands::probe_note,
+            draft_commands::read_recovery_version,
             draft_commands::close_with_drafts,
             draft_commands::cancel_draft_close,
             sketch_commands::publish_sketch,

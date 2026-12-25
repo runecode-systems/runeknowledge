@@ -143,3 +143,135 @@ fn ambiguous_publication_pauses_only_its_note_across_reopen() {
         assert_version(&other, &other_inode, OTHER_SOURCE.as_bytes());
     }
 }
+
+#[test]
+#[ignore = "requires a local filesystem with birth time and directory sync"]
+fn desktop_comparison_revalidates_current_and_keeps_ambiguous_evidence() {
+    let fixture = start();
+    let root = File::open(&fixture.root).unwrap();
+    let (store, old, token) = draft(fixture.scratch(), EDIT);
+    publish_fixture(&store, &old, &token, EDIT).unwrap();
+    let note = EditableSource::capture(&fixture.root, &root, NOTE).unwrap();
+    let version = store.compare_retained(&note, 0).unwrap();
+    assert_eq!(version.current, EDIT);
+    assert_eq!(version.retained, ORIGINAL);
+    assert_eq!(version.evidence, PublicationEvidence::Exchanged);
+    assert!(matches!(store.compare_retained(&old, 0), Err(Error::Stale)));
+
+    fs::write(slot(&fixture, 0), b"unverified bytes").unwrap();
+    fs::write(fixture.root.join(OTHER), OTHER_SOURCE).unwrap();
+    let other = EditableSource::capture(&fixture.root, &root, OTHER).unwrap();
+    let before = inventory(fixture.scratch());
+    assert_eq!(store.save_manual(&note, NEXT).unwrap(), None);
+    assert_eq!(store.save_manual(&note, note.source()).unwrap(), None);
+    assert!(matches!(
+        store.compare_retained(&note, 0),
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        store.compare_retained(&other, 0),
+        Err(Error::Stale)
+    ));
+    let (report, draft) = store.inspect_recovery(&note).unwrap();
+    assert_eq!(report.scoped, [(0, PublicationEvidence::Ambiguous)]);
+    assert!(draft.is_none());
+    assert_eq!(inventory(fixture.scratch()), before);
+    assert_eq!(
+        store.save_manual(&other, NEXT).unwrap(),
+        Some(Save::Committed)
+    );
+    assert_eq!(fs::read(fixture.root.join(NOTE)).unwrap(), EDIT.as_bytes());
+    assert_eq!(fs::read(slot(&fixture, 0)).unwrap(), b"unverified bytes");
+}
+
+#[test]
+#[ignore = "requires a local filesystem with birth time and directory sync"]
+fn manual_save_preserves_prepared_exchanged_and_superseded_history() {
+    use PublicationEvidence::*;
+
+    for evidence in [Prepared, Exchanged, Superseded] {
+        let fixture = start();
+        let path = fixture.root.join(NOTE);
+        let expected = match evidence {
+            Prepared => {
+                super::kill_at(&fixture, "prepared", || {});
+                vec![(0, Prepared, EDIT)]
+            }
+            Exchanged | Superseded => {
+                let (store, note, token) = draft(fixture.scratch(), EDIT);
+                assert_eq!(
+                    publish_fixture(&store, &note, &token, EDIT).unwrap(),
+                    Save::Committed
+                );
+                if evidence == Superseded {
+                    store.discard(&note, &token).unwrap();
+                    let (store, note, token) = draft(fixture.scratch(), NEXT);
+                    assert_eq!(
+                        publish_fixture(&store, &note, &token, NEXT).unwrap(),
+                        Save::Committed
+                    );
+                    vec![(0, Superseded, ORIGINAL), (1, Exchanged, EDIT)]
+                } else {
+                    vec![(0, Exchanged, ORIGINAL)]
+                }
+            }
+            Ambiguous => unreachable!(),
+        };
+        let store = DraftStore::new(fixture.scratch().join("private"));
+        let root = File::open(&fixture.root).unwrap();
+        let note = EditableSource::capture(&fixture.root, &root, NOTE).unwrap();
+        let canonical = File::open(&path).unwrap();
+        let before = inventory(fixture.scratch());
+        assert_eq!(store.save_manual(&note, "# Manual edit\n").unwrap(), None);
+        assert_eq!(
+            store.save_manual(&note, note.source()).unwrap(),
+            Some(Save::Unchanged)
+        );
+        assert_eq!(inventory(fixture.scratch()), before);
+        assert_version(&path, &canonical, note.source().as_bytes());
+
+        let reopened = DraftStore::new(fixture.scratch().join("private"));
+        let note = EditableSource::capture(&fixture.root, &root, NOTE).unwrap();
+        for (operation, layout, bytes) in expected {
+            assert_slot_read(&fixture, NOTE, operation, Some(bytes));
+            let comparison = reopened.compare_retained(&note, operation).unwrap();
+            assert_eq!(comparison.evidence, layout);
+            assert_eq!(comparison.current, note.source());
+            assert_eq!(comparison.retained, bytes);
+        }
+        assert_eq!(inventory(fixture.scratch()), before);
+    }
+}
+
+#[test]
+fn manual_save_rechecks_canonical_after_final_publication_scan() {
+    for replace in [false, true] {
+        let fixture = start();
+        let path = fixture.root.join(NOTE);
+        let (store, note, _) = draft(fixture.scratch(), EDIT);
+        let original = File::open(&path).unwrap();
+        let outside = fixture.scratch().join("notebook/Field/outside.tmp");
+        let bytes = if replace {
+            ORIGINAL
+        } else {
+            "# Outside editor changed the note\n"
+        };
+        fs::write(&outside, bytes).unwrap();
+        let replacement = File::open(&outside).unwrap();
+        let mut inspections = 0;
+        let result = store.save_manual_with(&note, NEXT, || {
+            inspections += 1;
+            if inspections == 2 {
+                if replace {
+                    fs::rename(&outside, &path).unwrap();
+                } else {
+                    fs::write(&path, bytes).unwrap();
+                }
+            }
+        });
+        assert_eq!(inspections, 2);
+        assert!(matches!(result, Err(Error::Stale)), "{result:?}");
+        let expected = if replace { &replacement } else { &original };
+        assert_version(&path, expected, bytes.as_bytes());
+    }
+}

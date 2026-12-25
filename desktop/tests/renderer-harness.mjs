@@ -37,12 +37,23 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
   Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: platform });
   const root = { children: [] };
   const calls = [];
+  let captureProbes = false;
   const menuStates = [];
   let deliverMenu;
   const listeners = new Map();
   const frames = new Map();
   let nextFrame = 0;
+  let selectedNode;
   const document = {
+    createRange() {
+      return { selectNodeContents(node) { this.node = node; } };
+    },
+    getSelection() {
+      return {
+        removeAllRanges() { selectedNode = undefined; },
+        addRange(range) { selectedNode = range.node; },
+      };
+    },
     documentElement: {}, hasFocus: () => true, get activeElement() { return focused; },
     addEventListener(type, callback) { window.addEventListener(type, callback); },
     removeEventListener(type, callback) { window.removeEventListener(type, callback); },
@@ -60,7 +71,11 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
     let captured;
     const element = markRaw({
       tag, text, children: [], props: {}, style: {},
-      ownerDocument: document,
+      ownerDocument: window.document,
+      get previousElementSibling() {
+        const siblings = this.parent?.children ?? [];
+        return siblings.slice(0, Math.max(0, siblings.indexOf(this))).findLast(node => !node.tag.startsWith("#"));
+      },
       get dataset() {
         return Object.fromEntries(Object.entries(this.props).filter(([key]) => key.startsWith("data-"))
           .map(([key, value]) => [key.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), String(value)]));
@@ -181,6 +196,9 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
         return 1;
       } : undefined,
       invoke(command, args) {
+        if (command === "probe_note" && !captureProbes) {
+          return Promise.resolve({ ...args, sameBase: true, current: null });
+        }
         if (nativeHistoryMenu && command === "plugin:event|listen") {
           assert.equal(args.event, "markdown-history-menu");
           assert.deepEqual(args.target, { kind: "WebviewWindow", label: "main" });
@@ -202,6 +220,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
   const nodes = () => [...descendants(root)];
   return {
     calls, nodes, dispatch,
+    captureProbes() { captureProbes = true; },
     get listeners() { return new Map([...listeners].map(([type, entries]) => [type, entries[0]])); },
     frame() {
       const pending = [...frames.values()];
@@ -222,6 +241,7 @@ function mount(platform = "MacIntel", nativeHistoryMenu = false, sketchGeometry)
     protectClose() { return app._instance.exposed.protectClose(); },
     requestClose() { return app._instance.exposed.requestClose(); },
     get focused() { return focused; },
+    get selectedNode() { return selectedNode; },
     button(label) {
       const button = nodes().find(n => n.tag === "button" && (n.props["aria-label"] ?? n.text) === label);
       assert.ok(button, `missing button: ${label}`);

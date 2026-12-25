@@ -14,7 +14,7 @@ mod desktop_save;
 use desktop_save::Child;
 pub use desktop_save::{
     DraftStore, DraftVersion, EditableSource, NewNote, PublicationEvidence, PublicationInspection,
-    RecoveredDraft, is_sketch_asset_name, read_bound_note,
+    RecoveredDraft, RetainedComparison, is_sketch_asset_name, read_bound_note,
 };
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod index;
@@ -430,21 +430,19 @@ fn splice_with(
     replacement: &[u8],
     checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
 ) -> Result<Save, Error> {
-    splice_with_validation(
-        root,
-        name,
-        range,
-        base,
-        replacement,
-        checkpoint,
-        |_, _, _| Ok(()),
-    )
+    splice_with_validation(root, name, range, base, replacement, checkpoint, |_, _| {
+        Ok(())
+    })
 }
 
 enum ValidationStep<'a> {
-    Prepare,
-    BeforeWrite(#[cfg_attr(not(test), allow(dead_code))] &'a File),
-    BeforeRename,
+    Inspect,
+    Prepared(&'a Metadata),
+    BeforeWrite(
+        &'a Metadata,
+        #[cfg_attr(not(test), allow(dead_code))] &'a File,
+    ),
+    BeforeRename(&'a Metadata),
 }
 
 fn splice_with_validation(
@@ -454,7 +452,7 @@ fn splice_with_validation(
     base: &[u8],
     replacement: &[u8],
     checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
-    validate: impl FnMut(&Notebook, &Metadata, ValidationStep<'_>) -> Result<(), Error>,
+    validate: impl FnMut(&Notebook, ValidationStep<'_>) -> Result<(), Error>,
 ) -> Result<Save, Error> {
     validate_splice(&range, base, replacement)?;
     let name = direct_markdown_name(name)?;
@@ -490,15 +488,16 @@ fn commit(
     base: &[u8],
     replacement: &[u8],
     mut checkpoint: impl FnMut(SaveStep) -> io::Result<()>,
-    mut validate: impl FnMut(&Notebook, &Metadata, ValidationStep<'_>) -> Result<(), Error>,
+    mut validate: impl FnMut(&Notebook, ValidationStep<'_>) -> Result<(), Error>,
 ) -> Result<Save, Error> {
     let _lock = DirectoryLock::acquire(&notebook.directory)?;
     if target.is_pinned() {
         checkpoint(SaveStep::Stage)?;
+        validate(notebook, ValidationStep::Inspect)?;
     }
     let (original, current) = target.snapshot(notebook)?;
     if target.is_pinned() {
-        validate(notebook, &original, ValidationStep::Prepare)?;
+        validate(notebook, ValidationStep::Prepared(&original))?;
     }
     if current != base {
         return Err(Error::Stale);
@@ -511,15 +510,13 @@ fn commit(
     // The proof can bind the reserved inode before any replacement bytes are written.
     validate(
         notebook,
-        &original,
-        ValidationStep::BeforeWrite(&staged.file),
+        ValidationStep::BeforeWrite(&original, &staged.file),
     )?;
     if target.is_pinned() {
         checkpoint(SaveStep::Write)?;
         validate(
             notebook,
-            &original,
-            ValidationStep::BeforeWrite(&staged.file),
+            ValidationStep::BeforeWrite(&original, &staged.file),
         )?;
     }
     staged.file.write_all(&base[..range.start])?;
@@ -538,16 +535,16 @@ fn commit(
     if target.is_pinned() {
         validate(
             notebook,
-            &original,
-            ValidationStep::BeforeWrite(&staged.file),
+            ValidationStep::BeforeWrite(&original, &staged.file),
         )?;
     }
     staged.file.sync_all()?;
 
     if let Some(staged_generation) = staged_generation {
         checkpoint(SaveStep::Rename).map_err(rename_error)?;
+        validate(notebook, ValidationStep::Inspect)?;
         let (latest, contents) = target.snapshot(notebook)?;
-        validate(notebook, &latest, ValidationStep::BeforeRename)?;
+        validate(notebook, ValidationStep::BeforeRename(&latest))?;
         if contents != base
             || staged_generation.nlink() != 1
             || !same_generation(&staged_generation, &staged.file.metadata()?)
@@ -556,7 +553,7 @@ fn commit(
             return Err(Error::Stale);
         }
     } else {
-        validate(notebook, &original, ValidationStep::BeforeRename)?;
+        validate(notebook, ValidationStep::BeforeRename(&original))?;
         let (latest, contents) = target.snapshot(notebook).map_err(|error| match error {
             Error::Invalid(_) => Error::Stale,
             Error::Io(ref io_error) if io_error.kind() == io::ErrorKind::NotFound => Error::Stale,
