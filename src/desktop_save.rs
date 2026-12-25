@@ -8,7 +8,11 @@ pub use sketch::is_sketch_asset_name;
 use super::*;
 
 mod drafts;
-pub use drafts::{DraftStore, DraftVersion, RecoveredDraft};
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(crate) use drafts::publication_tests;
+pub use drafts::{
+    DraftStore, DraftVersion, PublicationEvidence, PublicationInspection, RecoveredDraft,
+};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
@@ -55,6 +59,15 @@ impl NotePath {
         }
         binding.check()?;
         Ok(binding)
+    }
+
+    fn open_root_for_nested_write(&self) -> io::Result<Option<File>> {
+        // Nested writes coordinate with Notebook writers before locking the parent.
+        if self.ancestors.is_empty() {
+            Ok(None)
+        } else {
+            open_child(&self.root.directory, c".", Access::Read).map(Some)
+        }
     }
 
     fn parent(&self) -> &File {
@@ -176,16 +189,7 @@ impl EditableSource {
         // Each save needs its own open file description for flock contention,
         // even when concurrent callers share this snapshot.
         self.binding.check()?;
-        // Nested writes coordinate with Notebook writers before locking the parent.
-        let root = if self.binding.ancestors.is_empty() {
-            None
-        } else {
-            Some(open_child(
-                &self.binding.root.directory,
-                c".",
-                Access::Read,
-            )?)
-        };
+        let root = self.binding.open_root_for_nested_write()?;
         let _root_lock = root.as_ref().map(DirectoryLock::acquire).transpose()?;
         let notebook = Notebook {
             root: self.binding.root.root.clone(),

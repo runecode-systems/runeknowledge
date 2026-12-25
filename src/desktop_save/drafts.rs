@@ -4,7 +4,11 @@ use std::os::unix::fs::MetadataExt;
 use std::time::UNIX_EPOCH;
 
 mod files;
-use files::{private_directory, private_file, replace};
+mod publication;
+use files::{exact_entry, private_directory, private_file, replace};
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(crate) use publication::tests as publication_tests;
+pub use publication::{PublicationEvidence, PublicationInspection};
 
 const MAGIC: &[u8] = b"RKN-DRAFT\x01";
 const MAX_ENTRY: usize = 2 * 1024 * 1024;
@@ -127,14 +131,15 @@ impl DraftStore {
         token: &str,
         source: &str,
     ) -> Result<File, Error> {
+        let (key, _) = identity(note)?;
         let directory = self.directory_for(note)?;
         match directory.try_lock_shared() {
             Ok(()) => (),
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
-        let (key, _) = identity(note)?;
         let db = Database::read(&directory)?;
+        db.require_exact_spelling(&note.binding, &key)?;
         let entry = db.expect(&key, token)?.map(|index| &db.entries[index]);
         if !entry.is_some_and(|entry| entry.source == source) {
             return Err(Error::Stale);
@@ -142,7 +147,7 @@ impl DraftStore {
         // A visible rename may have come from a writer whose sync failed.
         private_file(&directory, DATABASE)?.sync_all()?;
         directory.sync_all()?;
-        note.binding.check()?;
+        self.require_certain_publications(&note.binding, &directory, &key)?;
         Ok(directory)
     }
 
@@ -151,6 +156,7 @@ impl DraftStore {
         Ok(private_directory(
             &self.directory,
             &note.binding.root.directory.metadata()?,
+            true,
         )?)
     }
 
@@ -159,49 +165,68 @@ impl DraftStore {
         note: &EditableSource,
         action: impl FnOnce(&File, &mut Database, Vec<u8>, Vec<u8>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let (key, generation) = identity(note)?;
         let directory = self.directory_for(note)?;
         // Mutations must fail while shutdown pins a checkpoint. Waiting here
         // could let a secondary window discard it as soon as the owner exits.
         let _lock = DirectoryLock::acquire(&directory)?;
-        let (key, generation) = identity(note)?;
         let mut db = Database::read(&directory)?;
-        note.binding.check()?;
+        db.require_exact_spelling(&note.binding, &key)?;
+        self.require_certain_publications(&note.binding, &directory, &key)?;
         let result = action(&directory, &mut db, key, generation)?;
         note.binding.check()?;
         Ok(result)
     }
 }
 
-fn identity(note: &EditableSource) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    fn file_id(bytes: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
-        // Birth time guards against recycling a directory or note inode between sessions.
-        let born = metadata
-            .created()?
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| invalid())?;
-        for value in [
-            metadata.dev(),
-            metadata.ino(),
-            born.as_secs(),
-            u64::from(born.subsec_nanos()),
-        ] {
-            bytes.extend(value.to_le_bytes());
-        }
-        Ok(())
+fn file_id(bytes: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
+    // Birth time guards against recycling a directory or note inode between sessions.
+    let born = metadata
+        .created()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid())?;
+    for value in [
+        metadata.dev(),
+        metadata.ino(),
+        born.as_secs(),
+        u64::from(born.subsec_nanos()),
+    ] {
+        bytes.extend(value.to_le_bytes());
     }
-    let binding = &note.binding;
+    Ok(())
+}
+
+fn binding_key(binding: &NotePath, allow_missing: bool) -> Result<Vec<u8>, Error> {
     let mut key = Vec::new();
-    let canonical = fs::canonicalize(&binding.root.root)?;
+    let canonical = sketch::opened_path(&binding.root.directory)?;
+    if fs::canonicalize(&binding.root.root)? != canonical {
+        return Err(Error::Stale);
+    }
     field(&mut key, canonical.as_os_str().as_bytes())?;
     file_id(&mut key, &binding.root.directory.metadata()?)?;
+    let mut parent = &binding.root.directory;
     for (name, file) in &binding.ancestors {
+        let metadata = file.metadata()?;
+        exact_entry(parent, name, &metadata)?;
         field(&mut key, name.to_bytes())?;
-        file_id(&mut key, &file.metadata()?)?;
+        file_id(&mut key, &metadata)?;
+        parent = file;
     }
+    match open_child(parent, &binding.name, Access::Read) {
+        Ok(file) => exact_entry(parent, &binding.name, &file.metadata()?)?,
+        Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err(Error::Stale),
+    }
+    binding.check()?;
     field(&mut key, binding.name.to_bytes())?;
     if key.len() > MAX_KEY {
         return Err(invalid().into());
     }
+    Ok(key)
+}
+
+fn identity(note: &EditableSource) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let key = binding_key(&note.binding, false)?;
     let metadata = &note.generation;
     let mut generation = Vec::new();
     file_id(&mut generation, metadata)?;
@@ -217,7 +242,72 @@ fn identity(note: &EditableSource) -> Result<(Vec<u8>, Vec<u8>), Error> {
     Ok((key, generation))
 }
 
+fn conflicting_spelling(
+    binding: &NotePath,
+    mut key: &[u8],
+    mut stored: &[u8],
+) -> Result<bool, Error> {
+    if stored == key
+        || read_field(&mut stored)? != read_field(&mut key)?
+        || take::<32>(&mut stored)? != take::<32>(&mut key)?
+    {
+        return Ok(false);
+    }
+    // Compare identities along the pinned chain. Only the filesystem decides
+    // whether another spelling leads to the same entry.
+    let mut parent = &binding.root.directory;
+    for (name, directory) in &binding.ancestors {
+        let old_name = read_field(&mut stored)?;
+        read_field(&mut key)?;
+        if stored.is_empty() || take::<32>(&mut stored)? != take::<32>(&mut key)? {
+            return Ok(false);
+        }
+        if old_name != name.to_bytes()
+            && !owns_child(parent, &key_component(old_name)?, &directory.metadata()?)
+        {
+            return Ok(false);
+        }
+        parent = directory;
+    }
+    let old_name = read_field(&mut stored)?;
+    if !stored.is_empty() {
+        return Ok(false);
+    }
+    if old_name == binding.name.to_bytes() {
+        return Ok(true);
+    }
+    let leaf = match open_child(parent, &binding.name, Access::Read) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(owns_child(
+        parent,
+        &key_component(old_name)?,
+        &leaf.metadata()?,
+    ))
+}
+
+fn key_component(bytes: &[u8]) -> Result<CString, Error> {
+    if bytes.contains(&b'/') {
+        return Err(invalid().into());
+    }
+    relative_path(OsStr::from_bytes(bytes))?;
+    CString::new(bytes).map_err(|_| invalid().into())
+}
+
 impl Database {
+    fn require_exact_spelling(&self, binding: &NotePath, key: &[u8]) -> Result<(), Error> {
+        for entry in &self.entries {
+            if conflicting_spelling(binding, key, &entry.key)? {
+                return Err(Error::Unknown(io::Error::other(
+                    "conflicting draft spelling",
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn find(&self, key: &[u8]) -> Option<usize> {
         self.entries.iter().position(|entry| entry.key == key)
     }

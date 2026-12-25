@@ -56,7 +56,7 @@ pub(super) fn publish_exclusive(directory: &File, from: &CStr, to: &CStr) -> io:
 // Compare kernel-resolved paths on the pinned descriptors. All content I/O
 // still goes through descriptor-relative opens.
 #[cfg(target_os = "macos")]
-pub(super) fn opened_path(file: &File) -> io::Result<PathBuf> {
+pub(in crate::desktop_save) fn opened_path(file: &File) -> io::Result<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
         fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
@@ -76,11 +76,11 @@ pub(super) fn opened_path(file: &File) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn opened_path(file: &File) -> io::Result<PathBuf> {
+pub(in crate::desktop_save) fn opened_path(file: &File) -> io::Result<PathBuf> {
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(super) fn opened_path(_: &File) -> io::Result<PathBuf> {
+pub(in crate::desktop_save) fn opened_path(_: &File) -> io::Result<PathBuf> {
     Err(io::ErrorKind::Unsupported.into())
 }
