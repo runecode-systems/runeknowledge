@@ -80,6 +80,6 @@ export function useSidebarResize(notebookLayout: Ref<HTMLElement | null>, useKey
 
   return {
     sidebarWidth, sidebarDragging, stacked, sidebarMin, sidebarMax, sidebarCurrent,
-    startSidebarDrag, moveSidebarDrag, stopSidebarDrag, resizeSidebarWithKey,
+    startSidebarDrag, moveSidebarDrag, stopSidebarDrag, resizeSidebarWithKey, useKeyboardFocus,
   };
 }

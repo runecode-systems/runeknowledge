@@ -1,7 +1,195 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nextTick } from "vue";
-import { renderedText, mount, selection } from "./renderer-harness.mjs";
+import { editableNote, renderedText, mount, selection } from "./renderer-harness.mjs";
+
+function sidebarKey(button, key, options = {}) {
+  const event = {
+    key, target: button, currentTarget: button, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    ...options,
+  };
+  button.props.onKeydown?.(event);
+  return event.defaultPrevented;
+}
+
+for (const [platform, firstKey] of [["MacIntel", "End"], ["Linux x86_64", "ArrowDown"]]) {
+  test(`sidebar ${firstKey} moves focus through 1,000 notes on ${platform}`, async t => {
+    const ui = mount(platform);
+    t.after(() => ui.unmount());
+    const paths = ["Log/Note.md", "Log /Note.md", ...Array.from({ length: 998 },
+      (_, index) => `Log/${String(index).padStart(4, "0")}.md`)];
+    const [first, second] = paths;
+    const last = paths.at(-1);
+    const pick = ui.button("Open Notebook").props.onClick();
+    ui.calls.shift().resolve(selection("1", paths));
+    await pick;
+    const original = ui.button(first);
+    const listed = ui.nodes().filter(node => node.tag === "button" && paths.includes(node.props["aria-label"]));
+    assert.deepEqual(listed.map(node => node.props["aria-label"]), paths);
+    assert.ok(listed.every(node => !node.props.disabled && node.props.tabindex === undefined));
+    const reading = original.props.onClick();
+    ui.calls.shift().resolve({ session: "1", path: first, content: "# Fictional log\n" });
+    await reading;
+    const source = ui.button("Source");
+    await source.props.onClick({ currentTarget: source });
+    const pane = ui.nodes().find(node => node.props["aria-label"] === "Note contents");
+    pane.scrollTop = 85;
+    original.focus();
+
+    function move(key, expected) {
+      const handled = sidebarKey(ui.focused, key);
+      assert.equal(ui.focused.props["aria-label"], expected, `${key} moves sidebar focus`);
+      assert.equal(handled, true);
+    }
+    move(firstKey, firstKey === "End" ? last : second);
+    move("Home", first);
+    move("ArrowUp", first);
+    move("ArrowDown", second);
+    move("ArrowDown", paths[2]);
+    move("ArrowUp", second);
+    move("End", last);
+    move("ArrowDown", last);
+    await nextTick();
+    assert.equal(ui.focused, ui.button(last));
+    assert.ok(ui.nodes().find(node => node.tag === "main").props.class.includes("keyboard-focus"));
+    assert.equal(original.props["aria-current"], "true");
+    assert.equal(ui.focused.props["aria-current"], undefined);
+    assert.equal(source.props["aria-pressed"], true);
+    assert.equal(renderedText(ui.nodes().find(node => node.tag === "pre")), "# Fictional log\n");
+    assert.equal(pane.scrollTop, 85);
+    assert.equal(ui.calls.length, 0);
+
+    const lastButton = ui.focused;
+    for (const [key, options] of [["Tab"], ["Tab", { shiftKey: true }], ["Enter"], [" "]]) {
+      assert.equal(sidebarKey(lastButton, key, options), false);
+      assert.equal(ui.focused, lastButton);
+    }
+    assert.equal(ui.calls.length, 0);
+    // The renderer leaves browser defaults to the WebView. Exercise the existing click path separately.
+    const activation = lastButton.props.onClick();
+    const read = ui.calls.shift();
+    assert.equal(read.command, "read_note");
+    assert.equal(read.args.path, last);
+    read.resolve({ session: "1", path: last, content: "# Last\n" });
+    await activation;
+    assert.equal(lastButton.props["aria-current"], "true");
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+for (const [forward, backward] of [["ArrowDown", "ArrowUp"], ["End", "Home"]]) {
+  test(`sidebar ${forward} and ${backward} move between root notes after Browse folders`, async t => {
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const paths = ["A.md", "Nested/Note.md", "Z.md"];
+    const [first, , last] = paths;
+    const opening = ui.button("Open Notebook").props.onClick();
+    ui.calls.shift().resolve(selection("1", paths));
+    await opening;
+
+    function move(key, path) {
+      const handled = sidebarKey(ui.focused, key);
+      assert.deepEqual([handled, ui.focused.props["aria-label"]], [true, path], `${key} moves sidebar focus`);
+    }
+
+    function assertRetired(buttons, heading) {
+      assert.equal(ui.focused.tag, "h3");
+      assert.equal(renderedText(ui.focused), heading);
+      const location = ui.focused;
+      for (const button of buttons) {
+        assert.equal(button.isConnected, false);
+        assert.equal(sidebarKey(button, forward), false);
+        assert.equal(ui.focused, location);
+      }
+    }
+
+    const allNotes = paths.map(path => ui.button(path));
+    await ui.button("Browse folders").props.onClick();
+    assertRetired([allNotes.at(-1)], "Notebook root");
+    const rootNotes = [ui.button(first), ui.button(last)];
+    assert.ok(rootNotes.every(button => button.isConnected));
+    rootNotes[0].focus();
+    move(forward, last);
+    move(backward, first);
+
+    await ui.button("All notes").props.onClick();
+    assertRetired([...allNotes, ...rootNotes], "All notes");
+    ui.button(first).focus();
+    move("End", last);
+    move("Home", first);
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("sidebar navigation ignores modified, disabled and retired note controls", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const first = "A.md";
+  const second = "Nested/Note.md";
+  const field = await editableNote(ui, "Original", second);
+  const original = ui.button(first);
+  const assertIgnored = (button, options) => {
+    const focus = ui.focused;
+    assert.equal(sidebarKey(button, "End", options), false);
+    assert.equal(ui.focused, focus);
+  };
+  original.focus();
+  for (const option of ["altKey", "ctrlKey", "metaKey", "shiftKey", "isComposing"]) {
+    assertIgnored(original, { [option]: true });
+  }
+  assertIgnored(original, { keyCode: 229 });
+  assert.equal(sidebarKey(original, "End", { defaultPrevented: true }), true);
+  assert.equal(ui.focused, original);
+
+  field.focus();
+  field.props.onCompositionstart();
+  field.props.onInput({ target: { value: "Draft" } });
+  await nextTick();
+  assert.equal(original.props.disabled, true);
+  assertIgnored(original);
+  field.props.onCompositionend({ target: { value: "Draft" } });
+  const saving = ui.button("Save").props.onClick();
+  const save = ui.calls.shift();
+  save.resolve({ ...save.args, outcome: "invalidated" });
+  await saving;
+  assert.equal(original.props.disabled, true);
+  assertIgnored(original);
+  await ui.button("Discard changes").props.onClick();
+
+  const pick = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("2", [first, second]));
+  await pick;
+  const liveFirst = ui.button(first);
+  const liveSecond = ui.button(second);
+  const choosing = ui.button("Open Notebook").props.onClick();
+  await nextTick();
+  assert.equal(liveFirst.props.disabled, false);
+  assert.equal(liveFirst.props["aria-disabled"], true);
+  assertIgnored(liveFirst);
+  ui.calls.shift().resolve(null);
+  await choosing;
+
+  await ui.button("Browse folders").props.onClick();
+  const folderControl = ui.button("Open folder Nested/");
+  folderControl.focus();
+  assertIgnored(folderControl);
+  const rootNote = ui.button(first);
+  rootNote.focus();
+  sidebarKey(rootNote, "End");
+  assert.equal(ui.focused, rootNote);
+  await ui.button("All notes").props.onClick();
+  assert.equal(liveSecond.isConnected, false);
+  assertIgnored(liveSecond);
+
+  const replace = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("3", [first, second]));
+  await replace;
+  assert.equal(ui.focused, ui.button(first));
+  assertIgnored(liveFirst);
+  assertIgnored(original);
+  assert.equal(ui.calls.length, 0);
+});
 
 test("opening, cancelled replacement, failed replacement and partial inspection", async t => {
   const ui = mount();
