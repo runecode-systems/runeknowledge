@@ -36,7 +36,9 @@ defineExpose({ focusSelectedResult });
     :disabled="navigationBlocked" @click="backToResults">Back to results</button>
   <div v-if="resultsVisible">
     <h2>Search results</h2>
-    <p role="status">{{ searching ? 'Searching this Notebook…' : openingSource ? 'Verifying source…' : '' }}</p>
+    <p role="status">{{ searching ? 'Searching this Notebook…' : openingSource ? 'Verifying source…'
+      : results?.hits.length ? `${results.hits.length} ${results.hits.length === 1 ? 'result' : 'results'} shown for “${results.phrase}”.`
+      : '' }}</p>
     <p v-if="searchError" role="alert">{{ searchError }}</p>
     <button v-if="searchError && results" class="control" type="button"
       :disabled="navigationBlocked" @click="search(submittedQuery)">Search again</button>
