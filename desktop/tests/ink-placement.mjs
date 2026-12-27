@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { nextTick } from "vue";
-import { inkReferences } from "../src/sketch-reference.ts";
-import { editInput, editableNote, editorKey, linuxKeys, mount, rendererModule, splitChoice } from "./renderer-harness.mjs";
+import { encode } from "../src/sketch-svg.ts";
+
+import { inkReferences, sketchReference } from "../src/sketch-reference.ts";
+import { editInput, editableNote, editorKey, linuxKeys, mount, renderedText, rendererModule, splitChoice } from "./renderer-harness.mjs";
 
 const { inkPlacementLines, inkTextBoundary, placementProblem, placementWords } = await import(rendererModule("./ink-placement"));
 
@@ -342,4 +344,143 @@ test("direct Add Ink does not replace an existing text selection", async t => {
   await ui.button("Add Ink").props.onClick();
   await publish(ui);
   assert.equal(field.value, `Keep![Ink](${asset}) this`);
+});
+
+async function previewNote(t, content) {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const picking = ui.button("Open Notebook").props.onClick();
+  take(ui, "choose_notebook").resolve({ session: "1", label: "Fictional Notebook", paths: ["A.md"], diagnosticCount: 0 });
+  await picking;
+  const opening = ui.button("A.md").props.onClick();
+  take(ui, "read_note").resolve({ session: "1", path: "A.md", revision: "first", content });
+  await opening;
+  return ui;
+}
+
+const inkButtons = ui => ui.nodes().filter(node => node.tag === "button" && node.props.class === "ink-reference");
+const mockSvg = encode([]);
+
+async function verifySource(ui, content) {
+  const button = ui.button("Source");
+  await button.props.onClick({ currentTarget: button });
+  const source = ui.nodes().find(node => node.props["aria-label"] === "Markdown source");
+  assert.equal(renderedText(source), content);
+  assert.equal(inkButtons(ui).length, 0);
+  assert.deepEqual(ui.calls, []);
+}
+
+async function showAllAssets(ui) {
+  const toggle = ui.nodes().find(node => node.tag === "input" && node.props.type === "checkbox");
+  toggle.props.onChange({ target: { checked: true } });
+  await new Promise(setImmediate);
+  const assets = [];
+  while (ui.calls.length) {
+    const read = take(ui, "read_sketch");
+    assets.push(read.args.asset);
+    read.resolve({ svg: mockSvg });
+    await new Promise(setImmediate);
+  }
+  return assets;
+}
+
+test("Ink preview opens a document attachment immediately after a horizontal rule", async t => {
+  const content = "# Plan\n\n---\n" + sketchReference(asset, "Real", "Open this");
+  const ui = await previewNote(t, content);
+  const button = ui.button("Open ink: Real");
+  button.props.onClick({ currentTarget: button });
+  await new Promise(setImmediate);
+  const read = take(ui, "read_sketch");
+  assert.deepEqual(read.args, { session: "1", path: "A.md", revision: "first", asset });
+  read.resolve({ svg: mockSvg });
+  await new Promise(setImmediate);
+  assert.ok(ui.nodes().some(node => node.tag === "svg" && node.props["aria-label"] === "Real"));
+  await verifySource(ui, content);
+});
+
+test("Ink preview keeps code crossing a blockquote boundary literal even with identical live Ink", async t => {
+  const exampleAsset = "rkn-sketch-" + "a".repeat(32) + ".svg";
+  const example = sketchReference(exampleAsset, "Example");
+  const real = sketchReference(asset, "Example");
+  const content = ["> `begin", example + " " + real, "> end`", "", real].join("\n");
+  const ui = await previewNote(t, content);
+  const preview = ui.nodes().find(node => node.props["aria-label"] === "Markdown preview");
+  const literal = renderedText(preview.children.find(node => node.tag === "p"));
+  const count = inkButtons(ui).length;
+  const assets = await showAllAssets(ui);
+  await verifySource(ui, content);
+  assert.deepEqual(assets, [asset]);
+  assert.equal(count, 1);
+  assert.equal(literal, example + " " + real);
+});
+
+test("Ink preview enforces the document cap across paragraphs and show-all reads", async t => {
+  const linked = sketchReference(asset);
+  const excessAsset = "rkn-sketch-" + "c".repeat(32) + ".svg";
+  const excess = sketchReference(excessAsset);
+  const content = (linked + "\n\n").repeat(256) + excess;
+  const ui = await previewNote(t, content);
+  const count = inkButtons(ui).length;
+  const preview = ui.nodes().find(node => node.props["aria-label"] === "Markdown preview");
+  const last = renderedText(preview.children.findLast(node => node.tag === "p"));
+  const assets = await showAllAssets(ui);
+  await verifySource(ui, content);
+  assert.equal(count, 256);
+  assert.equal(last, excess);
+  assert.deepEqual(assets, Array(256).fill(asset));
+});
+
+test("Ink preview maps UTF-16 references through headings, lists, quotes and strong text", async t => {
+  const link = sketchReference(asset, "😀 **Ink**");
+  const content = [
+    "\uFEFF## 🧭 " + link + " \t### \t", "- é " + link, "2. β " + link,
+    "> 😀 first", ">\t🧭 " + link, "",
+    "😀 **" + link + "** then " + link, "",
+    "```md", link, "```",
+  ].join("\r\n").replace("> 😀 first\r\n", "> 😀 first\r");
+  const ui = await previewNote(t, content);
+  const buttons = inkButtons(ui);
+  assert.deepEqual(buttons.map(button => button.parent.tag), ["div", "li", "li", "blockquote", "strong", "p"]);
+  assert.deepEqual(buttons.map(button => button.props["data-ink-end"]), [
+    "🧭 ".length + link.length, 2 + link.length, 2 + link.length,
+    "😀 first\n🧭 ".length + link.length, link.length, " then ".length + link.length,
+  ]);
+  const heading = buttons[0].parent;
+  assert.equal(renderedText(heading), "🧭 😀 **Ink**");
+  assert.equal(renderedText(buttons[3].parent), "😀 first\n🧭 😀 **Ink**");
+  assert.equal(renderedText(ui.nodes().find(node => node.tag === "code")), link + "\r\n");
+  await verifySource(ui, content);
+});
+
+test("Ink preview preserves full-source offsets in the literal fallback", async t => {
+  const link = sketchReference(asset);
+  const code = "    " + link;
+  const content = "\uFEFF<div>literal</div>\r\n\r\n" + code + "\r\n\r\n🧭 " + link;
+  const ui = await previewNote(t, content);
+  const literal = ui.nodes().find(node => node.props["aria-label"] === "Literal Markdown preview");
+  assert.ok(renderedText(literal).includes(code));
+  assert.deepEqual(inkButtons(ui).map(button => button.props["data-ink-end"]), [content.length]);
+  const assets = await showAllAssets(ui);
+  await verifySource(ui, content);
+  assert.deepEqual(assets, [asset]);
+});
+
+for (const [kind, prefix] of [["quoted", "> "], ["top-level", ""]]) {
+  test(`Ink preview keeps a ${kind} BOM fence literal`, async t => {
+    const example = sketchReference("rkn-sketch-" + "a".repeat(32) + ".svg", "Example");
+    const content = `\uFEFF${prefix}~~~md\n${prefix}${example}\n${prefix}~~~\n\n${sketchReference(asset, "Real")}`;
+    const ui = await previewNote(t, content);
+    const buttons = inkButtons(ui).map(button => button.props["aria-label"]);
+    const assets = await showAllAssets(ui);
+    await verifySource(ui, content);
+    assert.deepEqual({ buttons, assets }, { buttons: ["Open ink: Real"], assets: [asset] });
+  });
+}
+
+test("Ink preview opens an ordinary first reference after a BOM", async t => {
+  const content = "\uFEFF" + sketchReference(asset, "Real");
+  const ui = await previewNote(t, content);
+  assert.deepEqual(inkButtons(ui).map(button => button.props["aria-label"]), ["Open ink: Real"]);
+  assert.deepEqual(await showAllAssets(ui), [asset]);
+  await verifySource(ui, content);
 });

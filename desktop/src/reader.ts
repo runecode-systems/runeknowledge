@@ -1,3 +1,5 @@
+import type { InkReference } from "./sketch-reference";
+
 interface PathEntry {
   path: string;
   name: string;
@@ -95,11 +97,12 @@ export function notebookFolders(paths: readonly string[]): Map<string, Folder> {
 }
 
 type Block =
-  | { kind: "heading"; level: number; text: string }
-  | { kind: "paragraph"; text: string; strong?: string[] }
-  | { kind: "quote" | "code"; text: string }
-  | { kind: "unordered"; items: string[] }
-  | { kind: "ordered"; start: number; items: string[] };
+  | { kind: "heading"; level: number; text: string; references?: InkReference[] }
+  | { kind: "paragraph"; text: string; references?: InkReference[]; strong?: string[]; strongReferences?: InkReference[][] }
+  | { kind: "quote"; text: string; references?: InkReference[] }
+  | { kind: "code"; text: string }
+  | { kind: "unordered"; items: string[]; itemReferences?: InkReference[][] }
+  | { kind: "ordered"; start: number; items: string[]; itemReferences?: InkReference[][] };
 
 export type Preview =
   | { kind: "empty" | "literal" | "limit" }
@@ -128,14 +131,24 @@ function headingText(text: string): string {
   return separator === start ? text : text.slice(0, separator);
 }
 
-// Only recognize isolated, same-line pairs in otherwise plain paragraphs.
-type InlineMask = (text: string) => readonly { from: number; to: number }[];
+// Project only references fully contained in an unchanged source slice.
+function referencesIn(references: readonly InkReference[], start: number, length: number, offset = 0): InkReference[] {
+  const result: InkReference[] = [];
+  for (const reference of references) {
+    if (reference.from >= start + length) break;
+    if (reference.from >= start && reference.to <= start + length) {
+      result.push({ ...reference, from: reference.from - start + offset, to: reference.to - start + offset });
+    }
+  }
+  return result;
+}
 
-function paragraphStrong(text: string, remaining: number, opaque?: InlineMask): string[] | undefined {
+// Only recognize isolated, same-line pairs in otherwise plain paragraphs.
+function paragraphStrong(text: string, remaining: number, opaque: readonly InkReference[]): string[] | undefined {
   if (!remaining || !text.includes("**")) return;
   let start = 0;
   let masked = "";
-  for (const { from, to } of opaque?.(text) ?? []) {
+  for (const { from, to } of opaque) {
     // Keep attachment markup opaque, but preserve its offsets and the
     // punctuation boundary immediately outside the link.
     masked += text.slice(start, from) + ".".repeat(to - from);
@@ -165,7 +178,7 @@ function paragraphStrong(text: string, remaining: number, opaque?: InlineMask): 
   });
 }
 
-export function previewMarkdown(source: string, opaque?: InlineMask): Preview {
+export function previewMarkdown(source: string, loadReferences?: () => readonly InkReference[]): Preview {
   // The byte limit bounds parsing and the line limit also bounds list item nodes.
   if (source.length > maxBytes || new TextEncoder().encode(source).length > maxBytes) {
     return { kind: "limit" };
@@ -175,7 +188,16 @@ export function previewMarkdown(source: string, opaque?: InlineMask): Preview {
   const lines = input.split(/(\r\n|\r|\n)/);
   if (lines.length > maxLines * 2 - 1) return { kind: "limit" };
   const blocks: Block[] = [];
+  // Decorate only after the block limit and literal fallback checks.
+  const decorate: ((references: readonly InkReference[]) => void)[] = [];
+  let offset = source.length - input.length;
+  const lineOffsets = loadReferences ? lines.map(part => {
+    const start = offset;
+    offset += part.length;
+    return start;
+  }) : [];
   const line = (index: number) => lines[index] ?? "";
+  const suffixStart = (index: number, suffix: string) => lineOffsets[index]! + line(index).length - suffix.length;
   let index = 0;
   let strongBudget = 256;
 
@@ -210,30 +232,51 @@ export function previewMarkdown(source: string, opaque?: InlineMask): Preview {
       if (index >= lines.length) return { kind: "literal" };
       blocks.push({ kind: "code", text: lines.slice(start, index).join("") });
     } else if (title?.[1] && title[2] !== undefined) {
-      blocks.push({
+      const block: Block = {
         kind: "heading",
         level: title[1].length,
         text: headingText(title[2]),
-      });
+      };
+      if (loadReferences) {
+        const start = suffixStart(index, title[2]);
+        decorate.push(references => { block.references = referencesIn(references, start, block.text.length); });
+      }
+      blocks.push(block);
     } else if (quote.test(text)) {
+      const start = index;
       const parts: string[] = [];
       while (quote.test(line(index))) {
         parts.push(line(index).replace(quote, ""));
         index += 2;
       }
-      blocks.push({ kind: "quote", text: parts.join("\n") });
+      const block: Block = { kind: "quote", text: parts.join("\n") };
+      if (loadReferences) decorate.push(references => {
+        let renderedOffset = 0;
+        block.references = parts.flatMap((part, row) => {
+          const projected = referencesIn(references, suffixStart(start + row * 2, part), part.length, renderedOffset);
+          renderedOffset += part.length + 1; // Each rendered line separator is one LF.
+          return projected;
+        });
+      });
+      blocks.push(block);
       continue;
     } else if (number || unordered.test(text)) {
       const pattern = number ? ordered : unordered;
+      const start = index;
       const items: string[] = [];
       while (pattern.test(line(index))) {
         items.push(line(index).replace(pattern, ""));
         index += 2;
       }
       if (/^[ \t]+\S/.test(line(index))) return { kind: "literal" };
-      blocks.push(number
+      const block: Block = number
         ? { kind: "ordered", start: Number(number[1]), items }
-        : { kind: "unordered", items });
+        : { kind: "unordered", items };
+      if (loadReferences) decorate.push(references => {
+        block.itemReferences = items.map((item, row) =>
+          referencesIn(references, suffixStart(start + row * 2, item), item.length));
+      });
+      blocks.push(block);
       continue;
     } else {
       const start = index;
@@ -244,13 +287,31 @@ export function previewMarkdown(source: string, opaque?: InlineMask): Preview {
       } while (!blank.test(line(index)) && !fence.test(line(index)) && !heading.test(line(index))
         && !quote.test(line(index)) && !ordered.test(line(index)) && !unordered.test(line(index)));
       const paragraph = lines.slice(start, index - 1).join("");
-      const strong = paragraphStrong(paragraph, strongBudget, opaque);
-      if (strong) strongBudget -= (strong.length - 1) / 2;
-      blocks.push(strong ? { kind: "paragraph", text: paragraph, strong } : { kind: "paragraph", text: paragraph });
+      const block: Block = { kind: "paragraph", text: paragraph };
+      decorate.push(references => {
+        const projected = loadReferences ? referencesIn(references, lineOffsets[start]!, paragraph.length) : [];
+        if (loadReferences) block.references = projected;
+        const strong = paragraphStrong(paragraph, strongBudget, projected);
+        if (!strong) return;
+        block.strong = strong;
+        strongBudget -= (strong.length - 1) / 2;
+        if (loadReferences) {
+          let partStart = 0;
+          block.strongReferences = strong.map(part => {
+            const mapped = referencesIn(projected, partStart, part.length);
+            partStart += part.length + 2; // Skip the removed strong delimiter.
+            return mapped;
+          });
+        }
+      });
+      blocks.push(block);
       continue;
     }
     index += 2;
   }
 
-  return blocks.length ? { kind: "blocks", blocks } : { kind: "empty" };
+  if (!blocks.length) return { kind: "empty" };
+  const references = loadReferences?.() ?? [];
+  for (const apply of decorate) apply(references);
+  return { kind: "blocks", blocks };
 }
