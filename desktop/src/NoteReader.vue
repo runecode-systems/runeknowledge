@@ -15,7 +15,8 @@ const props = withDefaults(defineProps<{
 }>(), { showInk: undefined });
 const allInk = ref(false);
 const expandInline = computed(() => props.showInk ?? allInk.value);
-const hasInk = computed(() => inkReferences(props.content).length > 0);
+const references = computed(() => inkReferences(props.content));
+const hasInk = computed(() => references.value.length > 0);
 const ink = shallowRef<{ reference: InkReference; trigger: HTMLElement; anchor?: DOMRect }>();
 const inkPanel = shallowRef<HTMLElement | null>(null);
 function setInkPanel(element: HTMLElement | null) { inkPanel.value = element; }
@@ -43,7 +44,7 @@ watch(() => [props.mode, props.inkTarget?.session, props.inkTarget?.path, props.
   allInk.value = false;
 });
 watch(() => props.content, () => closeInk(false));
-const preview = computed(() => previewMarkdown(props.content, props.inkId ? inkReferences : undefined));
+const preview = computed(() => previewMarkdown(props.content, props.inkId ? () => references.value : undefined));
 const target = computed(() => {
   if (!props.line) return null;
   const { content, line } = props;
@@ -72,28 +73,28 @@ const target = computed(() => {
     </label>
     <template v-for="(block, index) in preview.blocks" :key="index">
       <div v-if="block.kind === 'heading'" class="markdown-heading" role="heading"
-        :aria-level="Math.min(2 + block.level, 6)"><InkText v-if="inkId" :text="block.text" :phrase="phrase" :target="inkTarget" :local-ink="localInk"
-          :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="block.text" :phrase="phrase" /></div>
-      <blockquote v-else-if="block.kind === 'quote'"><InkText v-if="inkId" :text="block.text" :phrase="phrase" :target="inkTarget" :local-ink="localInk"
-          :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="block.text" :phrase="phrase" /></blockquote>
+        :aria-level="Math.min(2 + block.level, 6)"><InkText v-if="inkId" :text="block.text" :references="block.references ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="block.text" :phrase="phrase" /></div>
+      <blockquote v-else-if="block.kind === 'quote'"><InkText v-if="inkId" :text="block.text" :references="block.references ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="block.text" :phrase="phrase" /></blockquote>
       <pre v-else-if="block.kind === 'code'"><code><MarkedText :text="block.text" :phrase="phrase" /></code></pre>
       <ol v-else-if="block.kind === 'ordered'" :start="block.start">
-        <li v-for="(item, itemIndex) in block.items" :key="itemIndex"><InkText v-if="inkId" :text="item" :phrase="phrase" :target="inkTarget" :local-ink="localInk"
-          :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="item" :phrase="phrase" /></li>
+        <li v-for="(item, itemIndex) in block.items" :key="itemIndex"><InkText v-if="inkId" :text="item" :references="block.itemReferences?.[itemIndex] ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="item" :phrase="phrase" /></li>
       </ol>
       <ul v-else-if="block.kind === 'unordered'">
-        <li v-for="(item, itemIndex) in block.items" :key="itemIndex"><InkText v-if="inkId" :text="item" :phrase="phrase" :target="inkTarget" :local-ink="localInk"
-          :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="item" :phrase="phrase" /></li>
+        <li v-for="(item, itemIndex) in block.items" :key="itemIndex"><InkText v-if="inkId" :text="item" :references="block.itemReferences?.[itemIndex] ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="item" :phrase="phrase" /></li>
       </ul>
       <p v-else-if="block.kind === 'paragraph' && block.strong"><template v-for="(part, partIndex) in block.strong" :key="partIndex">
-        <strong v-if="partIndex % 2"><InkText v-if="inkId" :text="part" :phrase="phrase" :target="inkTarget"
-          :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="part" :phrase="phrase" /></strong>
-        <InkText v-else-if="inkId" :text="part" :phrase="phrase" :target="inkTarget"
-          :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="part" :phrase="phrase" />
+        <strong v-if="partIndex % 2"><InkText v-if="inkId" :text="part" :references="block.strongReferences?.[partIndex] ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="part" :phrase="phrase" /></strong>
+        <InkText v-else-if="inkId" :text="part" :references="block.strongReferences?.[partIndex] ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" /><MarkedText v-else :text="part" :phrase="phrase" />
       </template></p>
       <p v-else>
-        <InkText v-if="inkId && block.kind === 'paragraph'" :text="block.text" :phrase="phrase" :target="inkTarget"
-          :local-ink="localInk" :show-ink="expandInline" @ink="openInk" />
+        <InkText v-if="inkId && block.kind === 'paragraph'" :text="block.text" :references="block.references ?? []"
+          :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" />
         <MarkedText v-else :text="block.text" :phrase="phrase" />
       </p>
     </template>
@@ -106,7 +107,7 @@ const target = computed(() => {
       <input type="checkbox" :checked="allInk" @change="allInk = ($event.target as HTMLInputElement).checked" /> Show all ink
     </label>
     <div v-if="inkId && hasInk" class="ink-author-source literal" aria-label="Literal Markdown preview">
-      <InkText :text="content" :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" />
+      <InkText :text="content" :references="references" :phrase="phrase" :target="inkTarget" :local-ink="localInk" :show-ink="expandInline" @ink="openInk" />
     </div>
     <pre v-else class="literal" aria-label="Literal Markdown preview"><MarkedText :text="content" :phrase="phrase" /></pre>
   </template>

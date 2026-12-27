@@ -9,11 +9,12 @@ import { inkReferences, type InkReference, type SketchTarget } from "./sketch-re
 const props = defineProps<{
   text: string; phrase?: string; target?: SketchTarget; showInk?: boolean;
   localInk?: ReadonlyMap<string, readonly Stroke[]>;
+  references?: readonly InkReference[];
 }>();
 const emit = defineEmits<{ ink: [reference: InkReference, event: MouseEvent] }>();
 const parts = computed(() => {
   let end = 0;
-  const tokens = inkReferences(props.text).map(reference => {
+  const tokens = (props.references ?? inkReferences(props.text)).map(reference => {
     const before = props.text.slice(end, reference.from);
     end = reference.to;
     return { before, reference };

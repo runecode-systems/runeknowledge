@@ -82,7 +82,8 @@ function markdownLiteralLines() {
       return { literal: true, quoteEnd: 0 };
     }
     const quote = /(?: {0,3}>[ \t]?)/gy;
-    let depth = 0, quoteEnd = 0;
+    let depth = 0, quoteEnd = first && row.startsWith("\uFEFF") ? 1 : 0;
+    quote.lastIndex = quoteEnd;
     while (quote.exec(row)) { depth++; quoteEnd = quote.lastIndex; }
     const body = row.slice(quoteEnd);
     const indentation = /^ */.exec(body)![0].length;
