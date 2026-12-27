@@ -178,6 +178,59 @@ for (const recoveryError of [null, "notebook_changed", "inactive_session"]) {
   });
 }
 
+test("search status announces the accepted phrase and shown result count", async t => {
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const path = "A.md";
+  const picking = ui.button("Open Notebook").props.onClick();
+  ui.calls.shift().resolve(selection("scope", [path]));
+  await picking;
+
+  const input = ui.nodes().find(node => node.props.id === "notebook-search");
+  input.focus();
+  const superseded = ui.submitSearch("older phrase");
+  const older = ui.calls.shift();
+  const phrase = "Friday <script>";
+  const searching = ui.submitSearch(phrase);
+  const current = ui.calls.shift();
+  await nextTick();
+  const heading = ui.nodes().find(node => node.tag === "h2" && node.text === "Search results");
+  const statuses = () => heading.parent.children.filter(node => node.props.role === "status");
+  const [status] = statuses();
+  assert.equal(renderedText(status), "Searching this Notebook…");
+  assert.equal(current.args.phrase, phrase);
+
+  const rows = Array.from({ length: 50 }, (_, index) => hit(path, index + 1, phrase));
+  current.resolve(searchReply(current, rows, { incomplete: true, truncated: true }));
+  await searching;
+  const announcement = `50 results shown for “${phrase}”.`;
+  assert.equal(statuses()[0], status);
+  assert.equal(renderedText(status), announcement);
+  assert.ok(ui.nodes().every(node => node.tag !== "script"));
+  assert.equal(ui.focused, input);
+
+  input.props.onInput({ target: { value: "unsubmitted edit" } });
+  await nextTick();
+  assert.equal(input.props.value, "unsubmitted edit");
+  assert.equal(renderedText(status), announcement);
+  older.resolve(searchReply(older, [hit(path, 51, "older phrase")]));
+  await superseded;
+  assert.deepEqual(statuses().map(renderedText), [
+    announcement,
+    "Search incomplete. Some notes or matches could not be included.",
+    "More matches exist. Search is limited to the first 50 matches.",
+  ]);
+  assert.equal(ui.focused, input);
+
+  const single = ui.submitSearch("one phrase");
+  const lookup = ui.calls.shift();
+  lookup.resolve(searchReply(lookup, [hit(path, 1, "one phrase")]));
+  await single;
+  assert.deepEqual(statuses().map(renderedText), ["1 result shown for “one phrase”."]);
+  assert.equal(ui.focused, input);
+  assert.equal(ui.calls.length, 0);
+});
+
 test("search form, exact source focus and scroll, and Back preserve results and bytes", async t => {
   const ui = mount();
   t.after(() => ui.unmount());
