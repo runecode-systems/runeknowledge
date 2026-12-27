@@ -79,8 +79,15 @@ function interrupt() {
   if (floatingPalette.value) void closePalette();
 }
 
+function visibilityChanged() {
+  const active = sketch.value.active;
+  // The native route handles document visibility in useSketchPen.
+  if (window.document.hidden && active && active.id !== nativeId) interruptStroke();
+}
+
 onMounted(() => {
   window.addEventListener("blur", interrupt);
+  window.document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("pointerdown", dismissOutside, true);
   window.addEventListener("resize", dismissFloating);
   window.addEventListener("scroll", dismissOnScroll, true);
@@ -88,6 +95,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   paletteOpening = undefined;
   window.removeEventListener("blur", interrupt);
+  window.document.removeEventListener("visibilitychange", visibilityChanged);
   window.removeEventListener("pointerdown", dismissOutside, true);
   window.removeEventListener("resize", dismissFloating);
   window.removeEventListener("scroll", dismissOnScroll, true);
