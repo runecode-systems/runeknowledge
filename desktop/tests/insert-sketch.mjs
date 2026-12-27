@@ -278,28 +278,57 @@ test("mouse-classified input gets a hint in Pen only and inks after selecting fi
     encode([["#182525", 30, 100, [[sample(10, 20, null), sample(20, 25, null)]]]]));
 });
 
-for (const interruption of ["panel departure", "window blur"]) {
-  test(`a DOM stroke ends on ${interruption} and can be undone once`, async t => {
+for (const [interruption, pointerType] of [
+  ["panel departure", "pen"],
+  ["window blur", "pen"],
+  ["document hidden", "pen"],
+  ["document hidden", "mouse"],
+]) {
+  test(`a DOM ${pointerType} stroke ends on ${interruption} and can be undone once`, async t => {
     const ui = mount();
     t.after(() => ui.unmount());
     const field = await editableNote(ui, "Original");
     await ui.button("Add Ink").props.onClick();
     const svg = drawingSurface(ui, t);
-    const press = { pointerType: "pen", button: 0, buttons: 1, pointerId: 1,
+    if (pointerType === "mouse") {
+      const input = ui.nodes().find(node => node.tag === "select" && node.props.value === "pen");
+      input.props.onChange({ target: { value: "mouse" } });
+      await nextTick();
+    }
+    const press = { pointerType, button: 0, buttons: 1, pointerId: 1,
       clientX: 10, clientY: 20, pressure: 0.4, preventDefault() {} };
     const paths = () => svg.children.map(path => path.props.d).filter(Boolean);
+    const document = svg.ownerDocument;
+    const documentInterruption = interruption === "document hidden";
     svg.props.onPointerdown(press);
+    assert.equal(svg.hasPointerCapture(1), true);
+    if (documentInterruption) {
+      document.hidden = false;
+      await ui.dispatch("visibilitychange");
+      assert.equal(svg.hasPointerCapture(1), true, "a visible document keeps the contact active");
+    }
     svg.props.onPointermove({ ...press, clientX: 20 });
     await nextTick();
     const visible = paths();
     assert.equal(visible.length, 1);
     if (interruption === "panel departure") field.focus();
-    else await ui.dispatch("blur");
-    assert.equal(svg.hasPointerCapture(1), false);
+    else if (documentInterruption) {
+      document.hidden = true;
+      await ui.dispatch("visibilitychange");
+    } else await ui.dispatch("blur");
+    assert.equal(svg.hasPointerCapture(1), false, `${interruption} releases pointer capture`);
+    if (documentInterruption) {
+      const status = ui.nodes().find(node => node.props["aria-label"] === "Ink note status");
+      assert.equal(status.children.find(node => node.tag === "p").text, "Visible edits kept.");
+    }
     svg.props.onPointermove({ ...press, clientX: 70 });
-    svg.props.onPointerup({ ...press, clientX: 80 });
+    svg.props.onPointerup({ ...press, buttons: 0, clientX: 80, pressure: 0 });
     await nextTick();
     assert.deepEqual(paths(), visible);
+    if (documentInterruption) {
+      document.hidden = false;
+      await ui.dispatch("visibilitychange");
+    }
     const undo = ui.button("Undo stroke");
     assert.equal(undo.props.disabled, false);
     undo.props.onClick();
@@ -307,13 +336,18 @@ for (const interruption of ["panel departure", "window blur"]) {
     assert.deepEqual(paths(), []);
     assert.equal(undo.props.disabled, true);
 
-    await ui.dispatch("focus");
-    svg.parent.focus();
+    if (!documentInterruption) {
+      await ui.dispatch("focus");
+      svg.parent.focus();
+    }
     const fresh = { ...press, clientX: 90 };
     svg.props.onPointerdown(fresh);
+    assert.equal(svg.hasPointerCapture(1), true);
     svg.props.onPointerup(fresh);
     await nextTick();
     assert.equal(paths().length, 1);
+    assert.equal(ui.calls.length, 0);
+    assert.equal(field.value, "Original");
   });
 }
 
