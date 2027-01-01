@@ -116,7 +116,8 @@ notes/Lookout.md'
   test "$examples" = 'Inbox.md
 Projects/Atlas/Decisions.md
 Projects/Atlas/Meeting notes.md
-Projects/Atlas/種.md'
+Projects/Atlas/種.md
+stylus-prototype/README.md'
 
   if [ "${RKN_PORTABLE_MEDIA_CHECK:-0}" = 1 ]; then
     printf 'Open the copied Notebook in plain tools at %s\n' "$fresh"
@@ -133,7 +134,7 @@ phrase `low tone` yields one row from `Signal.md` line 6. On macOS arm64,
 both rebuilds report `rebuilt`, both verifications report `current`, and
 both indexes return that exact row. This phrase is a literal match and a
 whole-token match. The Notebook trees contain only the four intended files
-and their directories. Listing the repository examples still gives four
+and their directories. Listing the repository examples still gives five
 notes.
 
 For the plain-tool check, set `RKN_PORTABLE_MEDIA_CHECK=1` in the shell
@@ -143,3 +144,25 @@ printed copy. The SVG shows a lantern on a hill. An ordinary WAV player
 should play a low tone, a brief pause, and a higher tone over 0.75 seconds.
 `Signal.md` records those three intervals. Press Enter to clean up the
 scratch directories and unset `RKN_PORTABLE_MEDIA_CHECK` when finished.
+
+## Mixed-note recovery acceptance fixture
+
+```sh
+cargo test --locked --offline --test cli portable_notebook::portable_notebook_fresh_copy -- --exact
+```
+
+The fixture publishes and explicitly saves a first editable SVG alongside
+the existing Markdown links, original WAV, and transcript. It publishes a
+different editable SVG, then replaces the note with a byte-identical file
+before attempting to save the new reference. Expect a stale-save error, the
+first reference and asset to remain intact, and the second SVG to remain
+readable while unattached. A fresh capture explicitly saves the second
+reference. After a same-directory rename, the fixture copies the expected
+files, verifies exact Markdown and media bytes and both SVGs, checks ID
+resolution, backlinks, and live transcript search, and rebuilds an external
+index on macOS arm64.
+
+The same-byte replacement simulates a stale attachment at the boundary
+between two file operations. Coverage is limited to those file operations
+and the fresh-copy read path. Power-loss durability, multi-file atomicity,
+and complete revision history require separate verification.
