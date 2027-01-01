@@ -7,10 +7,15 @@ use std::fs::{File, Metadata};
 use std::path::Path;
 use std::sync::Arc;
 
+mod exact_path;
+#[cfg(test)]
+pub(crate) use exact_path::take_exact_entry_checks;
+
 // Bound each read, total input and the bytes kept for verified source navigation.
 const NOTE_BYTES: usize = 8 * 1024 * 1024;
 const INPUT_BYTES: usize = 128 * 1024 * 1024;
 const RETAINED_BYTES: usize = 16 * 1024 * 1024;
+const INPUT_LIMIT: &str = "desktop search input limit exceeded";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ListedHit {
@@ -47,6 +52,7 @@ pub struct SearchSource {
     binding: NotePath,
     metadata: Metadata,
     contents: String,
+    exact_path: bool,
 }
 
 /// Search the pinned Notebook's listed paths with scalar-by-scalar lowercase matching.
@@ -82,7 +88,13 @@ fn search_paths(
     let mut sources = BTreeMap::new();
     let lowercase: Vec<_> = phrase.chars().map(char::to_lowercase).collect();
     for path in paths {
-        let Ok(source) = SearchSource::capture(&notebook, path, &mut input) else {
+        let Ok(source) = SearchSource::capture_bounded(
+            &notebook.root,
+            &notebook.directory,
+            path,
+            (&mut input, NOTE_BYTES, INPUT_LIMIT),
+            false,
+        ) else {
             incomplete = true;
             continue;
         };
@@ -150,18 +162,25 @@ fn match_path(path: &str, lowercase: &[std::char::ToLowercase]) -> Option<Listed
 }
 
 impl SearchSource {
-    fn capture(notebook: &Notebook, path: &str, input: &mut usize) -> Result<Self, Error> {
+    pub(crate) fn capture_bounded(
+        root: &Path,
+        directory: &File,
+        path: &str,
+        budget: (&mut usize, usize, &'static str),
+        exact_path: bool,
+    ) -> Result<Self, Error> {
         if path.chars().any(unsafe_for_output) {
             return Err(Error::Invalid(
                 "expected a terminal-safe relative Markdown path",
             ));
         }
-        let binding = NotePath::open(&notebook.root, &notebook.directory, path)?;
-        let (file, metadata, bytes) = binding.snapshot(Some((
-            input,
-            NOTE_BYTES,
-            "desktop search input limit exceeded",
-        )))?;
+        let binding = NotePath::open(root, directory, path)?;
+        let snapshot = || binding.snapshot(Some(budget));
+        let (file, metadata, bytes) = if exact_path {
+            exact_path::inspect(directory, path, snapshot)?
+        } else {
+            snapshot()?
+        };
         let contents =
             String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
         Ok(Self {
@@ -169,7 +188,42 @@ impl SearchSource {
             binding,
             metadata,
             contents,
+            exact_path,
         })
+    }
+
+    pub(crate) fn contents(&self) -> &str {
+        &self.contents
+    }
+
+    pub(crate) fn confirm_exact_path(
+        self,
+        root: &Path,
+        directory: &File,
+        path: &str,
+        limit_error: &'static str,
+    ) -> Result<Self, Error> {
+        // Keep the first snapshot pinned while proving exact spelling for
+        // the same binding, generation and bytes that produced the rows.
+        let size = self.contents.len();
+        let mut remaining = size;
+        let exact = Self::capture_bounded(
+            root,
+            directory,
+            path,
+            (&mut remaining, size, limit_error),
+            true,
+        )?;
+        if !self.same_snapshot(&exact) {
+            return Err(Error::Stale);
+        }
+        Ok(exact)
+    }
+
+    fn same_snapshot(&self, other: &Self) -> bool {
+        self.binding.same_binding(&other.binding)
+            && same_generation(&self.metadata, &other.metadata)
+            && self.contents == other.contents
     }
 
     /// Reread the exact result path and compare the pinned file generation and full UTF-8 source.
@@ -181,15 +235,34 @@ impl SearchSource {
         line: Option<usize>,
         editable: bool,
     ) -> Result<(String, Option<EditableSource>), Error> {
-        let notebook = Notebook {
-            root: root.to_owned(),
-            directory: directory.try_clone()?,
-        };
-        let mut budget = NOTE_BYTES;
-        let latest = Self::capture(&notebook, path, &mut budget)?;
-        if !self.binding.same_binding(&latest.binding)
-            || !same_generation(&self.metadata, &latest.metadata)
-            || self.contents != latest.contents
+        self.verify_bounded(
+            root,
+            directory,
+            path,
+            line,
+            editable,
+            (NOTE_BYTES, INPUT_LIMIT),
+        )
+    }
+
+    pub(crate) fn verify_bounded(
+        &self,
+        root: &Path,
+        directory: &File,
+        path: &str,
+        line: Option<usize>,
+        editable: bool,
+        (max_bytes, limit_error): (usize, &'static str),
+    ) -> Result<(String, Option<EditableSource>), Error> {
+        let mut remaining = max_bytes;
+        let latest = Self::capture_bounded(
+            root,
+            directory,
+            path,
+            (&mut remaining, max_bytes, limit_error),
+            self.exact_path,
+        )?;
+        if !self.same_snapshot(&latest)
             || line.is_some_and(|line| {
                 line.checked_sub(1)
                     .and_then(|index| latest.contents.lines().nth(index))

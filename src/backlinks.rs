@@ -1,13 +1,15 @@
-use crate::desktop_save::NotePath;
 use crate::resolve::{frontmatter, parse_id, resolve_matches};
-use crate::search::{MAX_HITS, unsafe_for_output};
-use crate::{Error, Notebook, Resolution};
+use crate::search::{MAX_HITS, SearchSource, unsafe_for_output};
+use crate::{EditableSource, Error, Notebook, Resolution};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::Path;
 
 pub(super) mod experimental;
 mod markdown;
+#[cfg(test)]
+mod tests;
 
 const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const INPUT_LIMIT: &str = "Notebook exceeds the backlinks input size limit";
@@ -22,6 +24,48 @@ pub struct Backlink {
 pub struct BacklinkResults {
     pub hits: Vec<Backlink>,
     pub truncated: bool,
+}
+
+/// Backlink rows and the scan-time source snapshots that authorize reopening them.
+pub struct ListedBacklinks {
+    results: BacklinkResults,
+    sources: BTreeMap<String, SearchSource>,
+}
+
+impl ListedBacklinks {
+    pub fn results(&self) -> &BacklinkResults {
+        &self.results
+    }
+
+    /// Reread a returned path and line against its original binding and bytes.
+    pub fn verify_source(
+        &self,
+        root: &Path,
+        directory: &File,
+        path: &str,
+        line: usize,
+        editable: bool,
+    ) -> Result<(String, Option<EditableSource>), Error> {
+        // The exact bytes preserve the parser's scan-time attribution. A line
+        // that exists in the file but was never returned grants no access.
+        if !self
+            .results
+            .hits
+            .iter()
+            .any(|hit| hit.path == path && hit.line == line)
+        {
+            return Err(Error::Stale);
+        }
+        let source = self.sources.get(path).ok_or(Error::Stale)?;
+        source.verify_bounded(
+            root,
+            directory,
+            path,
+            Some(line),
+            editable,
+            (MAX_INPUT_BYTES, INPUT_LIMIT),
+        )
+    }
 }
 
 /// Return incoming link lines from the supported Markdown subset of one Notebook.
@@ -94,6 +138,36 @@ pub fn backlinks_listed(
     paths: &[String],
     target: &str,
 ) -> Result<BacklinkResults, Error> {
+    Ok(scan_listed(root, directory, paths, target, false)?.results)
+}
+
+/// Inspect sorted, unique paths and retain the exact sources of returned rows.
+/// Any inspection error discards both the rows and snapshots.
+pub fn backlinks_listed_with_sources(
+    root: &Path,
+    directory: &File,
+    paths: &[String],
+    target: &str,
+) -> Result<ListedBacklinks, Error> {
+    if paths.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(Error::Invalid("expected sorted, unique Notebook paths"));
+    }
+    let result = scan_listed(root, directory, paths, target, true)?;
+    Notebook {
+        root: root.to_owned(),
+        directory: directory.try_clone()?,
+    }
+    .check_inspection_root()?;
+    Ok(result)
+}
+
+fn scan_listed(
+    root: &Path,
+    directory: &File,
+    paths: &[String],
+    target: &str,
+    retain_sources: bool,
+) -> Result<ListedBacklinks, Error> {
     if paths
         .binary_search_by(|path| path.as_str().cmp(target))
         .is_err()
@@ -105,6 +179,7 @@ pub fn backlinks_listed(
         hits: Vec::new(),
         truncated: false,
     };
+    let mut sources = BTreeMap::new();
     for path in paths {
         remaining = remaining
             .checked_sub(path.len())
@@ -112,16 +187,27 @@ pub fn backlinks_listed(
         if path.chars().any(unsafe_for_output) {
             return Err(Error::Invalid("expected a terminal-safe relative path"));
         }
-        let binding = NotePath::open(root, directory, path)?;
-        let (_, _, bytes) =
-            binding.snapshot(Some((&mut remaining, MAX_INPUT_BYTES, INPUT_LIMIT)))?;
-        let text = String::from_utf8(bytes).map_err(|_| Error::Invalid("expected valid UTF-8"))?;
-        let header = frontmatter(&text)?;
+        let source = SearchSource::capture_bounded(
+            root,
+            directory,
+            path,
+            (&mut remaining, MAX_INPUT_BYTES, INPUT_LIMIT),
+            false,
+        )?;
+        let text = source.contents();
+        let header = frontmatter(text)?;
         let body = &text[header.body_start..];
         check_body(body)?;
+        let previous = results.hits.len();
         append_hits(&mut results, path, body, header.header_lines, target);
+        // Only returned paths need an exact spelling proof for reopening.
+        // The row cap bounds confirmations, and the input budget bounds rereads.
+        if retain_sources && results.hits.len() > previous {
+            let source = source.confirm_exact_path(root, directory, path, INPUT_LIMIT)?;
+            sources.insert(path.clone(), source);
+        }
     }
-    Ok(results)
+    Ok(ListedBacklinks { results, sources })
 }
 
 fn check_body(body: &str) -> Result<(), Error> {

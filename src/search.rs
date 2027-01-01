@@ -4,6 +4,8 @@ use std::ops::Range;
 use std::path::Path;
 
 mod listed;
+#[cfg(test)]
+pub(crate) use listed::take_exact_entry_checks;
 pub use listed::{ListedHit, ListedMatch, ListedSearch, SearchSource, search_listed};
 
 const MAX_PHRASE_BYTES: usize = 96;
