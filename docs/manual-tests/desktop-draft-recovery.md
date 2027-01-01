@@ -39,6 +39,14 @@ revision for each run.
   **Unsaved** even after the local recovery copy is acknowledged, and **Saved**
   on the other note. Press Cmd+S on macOS or Ctrl+S on Linux in the edited pane.
   Check that its status goes through **Saving** and its file alone changes.
+- With a fixture that returns `draft_busy` for all four automatic attempts,
+  expect **Retry local draft** beside the busy message for the affected note.
+  Release the fixture's Busy response and click Retry without typing again.
+  While the reply is held, expect **Saving local recovery copy…** and verify
+  normal quit leaves the editor open. After acknowledgement, expect **Local
+  recovery copy is up to date** and **Unsaved**. Quit and recover the exact
+  draft, then verify the Markdown file still has its original bytes. Repeat
+  with a conflicting or missing reply and verify Retry is unavailable.
 - In an external editor, change the file beneath an open RuneKnowledge draft.
   Return to the window, switch away and back, or choose **Check for outside changes**. Expect **Saving
   paused**, with current Markdown beside the unsaved draft. Repeat with a

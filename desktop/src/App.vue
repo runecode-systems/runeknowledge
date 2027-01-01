@@ -147,7 +147,7 @@ const {
   activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
   closeBlocked, closePending, closeError, canCancelClose, cancelClose, closeHint, protectClose, requestClose, editorFormat, besideFormat, noteSwitchHint,
   startEdit, primaryBinding, besideBinding, draftSource, isDirty, source, dirty,
-  restoreDraft, discardRecovery, retireRecoveryOffers, checkpointStatus, checkExternal,
+  restoreDraft, discardRecovery, retireRecoveryOffers, checkpointStatus, primaryCheckpointRetry, besideCheckpointRetry, checkExternal,
 } = useNotebookDocuments(selectedPath, besidePath, {
   nextReadOrder,
   invalidateNotebook,
@@ -766,7 +766,9 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
             <RetainedRecovery v-if="draft && external" id="primary-edit-retained" :note="external"
               :blocked="choosing || !!activeDocument?.recovering" @refresh="primaryBinding?.recover()"
               @invalidate="origin => !choosing && origin === external && invalidateNotebook()" />
-            <p v-if="activeDocument && checkpointStatus(activeDocument)" class="muted">{{ checkpointStatus(activeDocument) }}</p>
+            <p v-if="activeDocument && checkpointStatus(activeDocument)" class="muted" role="status">{{ checkpointStatus(activeDocument) }}</p>
+            <button v-if="primaryCheckpointRetry" class="control" type="button"
+              v-on="{ click: primaryCheckpointRetry }">Retry local draft</button>
             <DraftEditor v-if="draft && primaryBinding && activeDocument" :key="primaryBinding.key"
               ref="primaryEditor" id="source-draft" :ink-host="inkHost" :activate-pane="() => focusedPane = 'primary'" :binding="primaryBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
               :draft="draft" :source="source" :external="activeDocument.observed ?? external" :dirty="dirty"
@@ -837,7 +839,9 @@ async function setMode(value: "read" | "source", event: MouseEvent) {
               id="beside-edit-retained" :note="besideDocument.external"
               :blocked="choosing || besideDocument.recovering" @refresh="besideBinding?.recover()"
               @invalidate="origin => !choosing && origin === besideDocument?.external && invalidateNotebook()" />
-            <p v-if="besideDocument && checkpointStatus(besideDocument)" class="muted">{{ checkpointStatus(besideDocument) }}</p>
+            <p v-if="besideDocument && checkpointStatus(besideDocument)" class="muted" role="status">{{ checkpointStatus(besideDocument) }}</p>
+            <button v-if="besideCheckpointRetry" class="control" type="button"
+              v-on="{ click: besideCheckpointRetry }">Retry local draft</button>
             <DraftEditor v-if="besideDocument?.draft && besideBinding" :key="besideBinding.key"
               ref="besideEditor" id="beside-source-draft" :ink-host="inkHost" :activate-pane="() => focusedPane = 'beside'" :binding="besideBinding" :report-sketch="reportSketch" :notebook-label="notebook.label"
               :draft="besideDocument.draft" :source="draftSource(besideDocument)" :external="besideDocument.observed ?? besideDocument.external"

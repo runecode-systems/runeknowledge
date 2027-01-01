@@ -263,7 +263,7 @@ test("close validates the exact acknowledged copy and preserves the editor if di
   cancel.resolve(true);
   await closing;
   assert.equal(field(ui).value, "first\nrecovered 🧭  ");
-  assert.ok(ui.nodes().some(node => node.text === "Finish saving or discard your draft before closing."));
+  assert.ok(ui.nodes().some(node => node.text.trim() === "The window could not close safely. Your edits are still open."));
 });
 
 for (const outcome of ["stale", "unknown"]) {
@@ -640,32 +640,300 @@ test("a lost close reply keeps editing paused until native cancellation is confi
   await turn();
 });
 
-test("after bounded Busy retries a new edit can checkpoint with the same token", async t => {
+const retryLabel = "Retry local draft";
+const hasRetry = ui => ui.nodes().some(node => node.tag === "button" && node.text === retryLabel);
+const hasStatus = (ui, message) => ui.nodes().some(node => node.text === message);
+
+async function exhaustCheckpoint(ui, t, duringBackoff = () => {}) {
+  const first = command(ui, "update_draft");
+  let attempt = first;
+  for (const delay of [25, 75, 150]) {
+    attempt.reject("draft_busy");
+    await turn();
+    assert.equal(ui.calls.length, 0);
+    duringBackoff(delay);
+    t.mock.timers.tick(delay);
+    await turn();
+    attempt = command(ui, "update_draft");
+    assert.deepEqual(attempt.args, first.args);
+  }
+  attempt.reject("draft_busy");
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  return first.args;
+}
+
+for (const editDuringBackoff of [false, true]) {
+  test(`exhausted Busy can retry exact Markdown without further typing (edited during backoff=${editDuringBackoff})`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ui = mount();
+    t.after(() => ui.unmount());
+    await reopen(ui, version("fresh", "a0"));
+    await ui.button("Edit Source").props.onClick();
+    const editor = field(ui);
+    const latest = "first\nrecovered 🧭  ";
+    editInput(editor, "insertFromPaste", editDuringBackoff ? "first\nolder" : latest, 6);
+    await turn();
+    assert.ok(hasStatus(ui, "Saving local recovery copy…"));
+    assert.equal(hasRetry(ui), false);
+    const initial = await exhaustCheckpoint(ui, t, delay => {
+      if (editDuringBackoff && delay === 75) editInput(editor, "insertFromPaste", latest, 6);
+    });
+    assert.ok(hasStatus(ui, "Local recovery storage is busy. Your latest edits are still open."));
+    assert.equal(ui.protectClose(), true);
+    await ui.requestClose();
+    assert.equal(ui.calls.length, 0);
+    assert.ok(hasStatus(ui, "Retry the local draft, save, or discard your changes before closing."));
+
+    const retry = ui.button(retryLabel).props.onClick;
+    const history = [ui.button("Undo").props.disabled, ui.button("Redo").props.disabled];
+    assert.equal(history[0], false);
+    retry();
+    retry();
+    await turn();
+    const write = command(ui, "update_draft");
+    const pin = { ...initial, source };
+    assert.deepEqual(write.args, pin);
+    assert.equal(hasRetry(ui), false);
+    assert.ok(hasStatus(ui, "Saving local recovery copy…"));
+    await ui.requestClose();
+    assert.equal(ui.calls.length, 0);
+    assert.ok(hasStatus(ui, "Wait for the local recovery copy to be confirmed before closing."));
+
+    write.resolve("d1");
+    await turn();
+    assert.equal(field(ui), editor);
+    assert.equal(editor.value, latest);
+    assert.equal(editor.selectionStart, 6);
+    assert.equal(editor.selectionEnd, 6);
+    assert.deepEqual([ui.button("Undo").props.disabled, ui.button("Redo").props.disabled], history);
+    assert.ok(hasStatus(ui, "Local recovery copy is up to date."));
+    assert.ok(hasStatus(ui, "Unsaved"));
+    assert.equal(hasRetry(ui), false);
+    assert.equal(ui.nodes().some(node => node.props.role === "status" && node.text.endsWith("before closing.")), false);
+    assert.equal(ui.protectClose(), false);
+    const closing = ui.requestClose();
+    const close = command(ui, "close_with_drafts");
+    assert.deepEqual(close.args.checkpoints, [{ ...pin, token: "d1" }]);
+    retry();
+    close.resolve();
+    await closing;
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+for (const failure of ["draft_conflict", "timeout", "unknown"]) {
+  test(`Busy followed by ${failure} fences further checkpoint attempts`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ui = mount();
+    t.after(() => ui.unmount());
+    const editor = await editBase(ui);
+    editInput(editor, "insertText", "draft", 5);
+    await turn();
+    const initial = await exhaustCheckpoint(ui, t);
+    const retry = ui.button(retryLabel).props.onClick;
+    retry();
+    await turn();
+    const write = command(ui, "update_draft");
+    assert.deepEqual(write.args, initial);
+    if (failure === "timeout") t.mock.timers.tick(2_000);
+    else write.reject(failure);
+    await turn();
+    if (failure === "timeout") write.resolve("late");
+    assert.ok(hasStatus(ui, "Could not confirm the local recovery copy. Keep the editor open or copy your edits."));
+    assert.equal(hasRetry(ui), false);
+    retry();
+    editInput(editor, "insertText", "draft!", 6);
+    await turn();
+    await ui.requestClose();
+    assert.equal(ui.calls.length, 0);
+  });
+}
+
+test("manual Save and IME fence the Busy action, and an external probe revokes it", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const ui = mount();
   t.after(() => ui.unmount());
-  await reopen(ui, version("fresh", "a0"), "base");
-  await ui.button("Edit Source").props.onClick();
-  editInput(field(ui), "insertText", "draft", 5);
+  const editor = await editBase(ui);
+  editInput(editor, "insertText", "draft", 5);
   await turn();
-  for (const delay of [25, 75, 150]) {
-    command(ui, "update_draft").reject("draft_busy");
-    await turn();
-    t.mock.timers.tick(delay);
-    await turn();
-  }
-  command(ui, "update_draft").reject("draft_busy");
+  await exhaustCheckpoint(ui, t);
+  const retry = ui.button(retryLabel).props.onClick;
+
+  editor.props.onCompositionstart();
+  retry();
   await turn();
-  assert.equal(ui.protectClose(), true);
+  assert.equal(hasRetry(ui), false);
   assert.equal(ui.calls.length, 0);
-  editInput(field(ui), "insertText", "draft!", 6);
+  editor.props.onCompositionend({ target: editor, data: "" });
   await turn();
-  const next = command(ui, "update_draft");
-  assert.equal(next.args.token, "a0");
-  assert.equal(next.args.source, "draft!");
-  next.resolve("d1");
+  await exhaustCheckpoint(ui, t);
+  assert.ok(hasRetry(ui));
+
+  const saving = ui.button("Save").props.onClick();
+  const save = command(ui, "save_note");
+  retry();
+  await turn();
+  assert.equal(hasRetry(ui), false);
+  await ui.requestClose();
+  assert.equal(ui.calls.length, 0);
+  save.resolve({ ...save.args, outcome: "busy" });
+  await saving;
+  await turn();
+  assert.ok(hasRetry(ui));
+
+  ui.captureProbes();
+  const checking = ui.dispatch("focus", new Event("focus"));
+  const probe = command(ui, "probe_note");
+  probe.resolve({ ...probe.args, sameBase: false, current: "outside" });
+  await checking;
+  await turn();
+  retry();
+  assert.equal(hasRetry(ui), false);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("after bounded Busy retries a new edit can still checkpoint with the same token", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editor = await editBase(ui);
+  editInput(editor, "insertText", "draft", 5);
+  await turn();
+  const initial = await exhaustCheckpoint(ui, t);
+  editInput(editor, "insertText", "draft!", 6);
+  await turn();
+  const write = command(ui, "update_draft");
+  assert.deepEqual(write.args, { ...initial, source: "draft!" });
+  write.resolve("d1");
   await turn();
   assert.equal(ui.protectClose(), false);
+});
+
+test("discard recovery prevents Retry while removal is pending or unconfirmed", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editor = await editBase(ui);
+  editInput(editor, "insertText", "draft", 5);
+  await turn();
+  const initial = await exhaustCheckpoint(ui, t);
+  const retry = ui.button(retryLabel).props.onClick;
+  ui.button("Discard changes").props.onClick();
+  retry();
+  await turn();
+  const removal = command(ui, "update_draft");
+  assert.deepEqual(removal.args, { ...initial, source: null });
+  assert.equal(hasRetry(ui), false);
+  await ui.requestClose();
+  assert.equal(ui.calls.length, 0);
+  removal.reject("draft_conflict");
+  await turn();
+  retry();
+  assert.equal(hasRetry(ui), false);
+  assert.equal(editor.value, "draft");
+  assert.equal(ui.calls.length, 0);
+});
+
+test("a split Retry belongs to its note and a retired pane action cannot target the remaining editor", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const primary = await editBase(ui, ["A.md", "B.md"]);
+  editInput(primary, "insertText", "A draft", 7);
+  await turn();
+  const a = await exhaustCheckpoint(ui, t);
+
+  const opening = (await splitChoice(ui, "A.md", "B.md")).props.onClick();
+  command(ui, "read_note").resolve({ session: "2", path: "B.md", revision: "beside",
+    content: "B base", recovery: version("beside", "b0") });
+  await opening;
+  await ui.button("Edit Source").props.onClick();
+  const editor = ui.nodes().find(node => node.props.id === "beside-source-draft");
+  editInput(editor, "insertText", "B draft", 7);
+  await turn();
+  const b = await exhaustCheckpoint(ui, t);
+  const beside = ui.nodes().find(node => node.props.class === "beside-note");
+  const retryButtons = ui.nodes().filter(node => node.tag === "button" && node.text === retryLabel);
+  assert.equal(retryButtons.length, 2);
+  const retryB = retryButtons.find(node => beside.contains(node)).props.onClick;
+  retryB();
+  await turn();
+  assert.deepEqual(await exhaustCheckpoint(ui, t), b);
+  const retryA = ui.button(retryLabel);
+  assert.equal(beside.contains(retryA), false);
+  await ui.button("Close split").props.onClick();
+  retryB();
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  assert.equal(ui.button(retryLabel), retryA);
+  retryA.props.onClick();
+  await turn();
+  const aWrite = command(ui, "update_draft");
+  assert.deepEqual(aWrite.args, a);
+  aWrite.resolve("a1");
+  await turn();
+  await ui.requestClose();
+  assert.equal(ui.calls.length, 0);
+
+  ui.captureProbes();
+  await ui.button("Switch to B.md").props.onClick();
+  const probe = command(ui, "probe_note");
+  probe.resolve({ ...probe.args, sameBase: true });
+  await turn();
+  retryB();
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  ui.button(retryLabel).props.onClick();
+  await turn();
+  const bWrite = command(ui, "update_draft");
+  assert.deepEqual(bWrite.args, b);
+  bWrite.resolve("b1");
+  await turn();
+  const closing = ui.requestClose();
+  const close = command(ui, "close_with_drafts");
+  assert.deepEqual(close.args.checkpoints, [{ ...a, token: "a1" }, { ...b, token: "b1" }]);
+  close.resolve();
+  await closing;
+  assert.equal(ui.calls.length, 0);
+});
+
+test("Notebook invalidation and replacement retire a Busy retry even at the same note path", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ui = mount();
+  t.after(() => ui.unmount());
+  const editor = await editBase(ui, ["A.md", "B.md"]);
+  editInput(editor, "insertText", "old draft", 9);
+  await turn();
+  await exhaustCheckpoint(ui, t);
+  const retired = ui.button(retryLabel).props.onClick;
+  const opening = ui.button("B.md").props.onClick();
+  command(ui, "read_note").reject("notebook_changed");
+  await opening;
+  await ui.button("Switch to A.md").props.onClick();
+  retired();
+  await turn();
+  assert.ok(hasStatus(ui, "Could not confirm the local recovery copy. Keep the editor open or copy your edits."));
+  assert.equal(hasStatus(ui, "Local recovery storage is busy. Your latest edits are still open."), false);
+  assert.equal(hasRetry(ui), false);
+  assert.equal(ui.calls.length, 0);
+  ui.button("Discard changes").props.onClick();
+  await turn();
+  const replacing = ui.button("Open Notebook").props.onClick();
+  command(ui, "choose_notebook").resolve(selection("3", ["A.md"]));
+  await replacing;
+  const replacement = ui.button("A.md").props.onClick();
+  command(ui, "read_note").resolve({ session: "3", path: "A.md", revision: "new", content: "new base",
+    recovery: version("new", "new0") });
+  await replacement;
+  await ui.button("Edit Source").props.onClick();
+  editInput(field(ui), "insertText", "new draft", 9);
+  await turn();
+  await exhaustCheckpoint(ui, t);
+  retired();
+  await turn();
+  assert.equal(ui.calls.length, 0);
+  assert.ok(hasRetry(ui));
 });
 
 async function editBase(ui, paths) {

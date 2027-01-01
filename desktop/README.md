@@ -116,7 +116,12 @@ lost, a later reread may leave retry blocked even when the original bytes are
 still on disk. The draft remains available to copy.
 
 The editor checkpoints committed edits, including Undo and Redo, in local
-draft recovery storage. When reopening a note with a stored draft, choose
+draft recovery storage. If automatic attempts end because storage is busy,
+choose **Retry local draft** in the note's pane to retry its current recovery
+copy. If the write could not be confirmed, keep the editor open or copy your
+edits. Normal quit needs an acknowledged copy of the latest edits or a
+finished edit. Only explicit **Save** writes editor changes to the Markdown
+file. When reopening a note with a stored draft, choose
 **Recover draft** if the original still matches. If the original changed,
 choose **Review both versions** to open a copyable comparison with Save
 disabled. **Discard saved draft** is available in either case. See the

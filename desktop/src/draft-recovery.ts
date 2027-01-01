@@ -82,6 +82,10 @@ export function draftCheckpoint(note: Note) {
       state.closeRevision = undefined;
     },
     get touched() { return attempted || wanted !== undefined || state.acknowledged !== undefined; },
+    canRetry(source: string | null, revision: string) {
+      return !retired && !state.pending && state.failure === "busy" && state.writeRevision === revision
+        && token !== undefined && source !== null && source === wanted;
+    },
     checkpoint(source: string | null) {
       const revision = state.writeRevision;
       if (retired || revision === undefined || state.failure === "unconfirmed" || source === null) return;

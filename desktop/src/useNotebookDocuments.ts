@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { computed, onBeforeUnmount, ref, shallowReactive, type Ref } from "vue";
+import { computed, onBeforeUnmount, ref, shallowReactive, watch, type Ref } from "vue";
 import { discardOfferedDraft, draftCheckpoint } from "./draft-recovery";
 import type { EditorBinding, EditorSelection } from "./markdown-edit";
 import { publicationPaused, readNote, saveNote, type Note } from "./notebook";
@@ -116,7 +116,6 @@ export function useNotebookDocuments(
     }
   }
 
-  const closeBlocked = ref(false);
   const editorFormat = computed(() => note.value ? editableSource(note.value.content) : null);
 
   function draftSource(doc: EditorDocument) {
@@ -144,6 +143,11 @@ export function useNotebookDocuments(
       return "Copy any draft text you want to keep, then use Abandon local draft before closing.";
     }
     if (current.result) return "Reread the original note or discard your draft before closing.";
+    if (doc.checkpoint?.state.pending) return "Wait for the local recovery copy to be confirmed before closing.";
+    if (doc === besideDocument.value ? besideCheckpointRetry.value
+      : doc === activeDocument.value && primaryCheckpointRetry.value) {
+      return "Retry the local draft, save, or discard your changes before closing.";
+    }
     return "Finish saving or discard your draft before closing.";
   }
 
@@ -159,7 +163,6 @@ export function useNotebookDocuments(
       const cancelled = await awaitAcknowledgement(invoke<boolean>("cancel_draft_close", { attempt: closeAttempt }));
       if (cancelled === true) {
         closePending.value = false;
-        closeBlocked.value = true;
         closeError.value = "The window could not close safely. Your edits are still open.";
       } else if (cancelled === false) {
         closeError.value = "The window is closing.";
@@ -175,10 +178,17 @@ export function useNotebookDocuments(
   const needsCheckpoint = (doc: EditorDocument) => doc.draft?.result || isDirty(doc) || doc.checkpoint?.touched;
   const busy = (doc: EditorDocument) => doc.saving || doc.recovering || doc.composing || doc.checkpoint?.state.pending;
 
+  const hasCloseBlockers = computed(() => [...documents.values()].some(doc => busy(doc)
+    || (needsCheckpoint(doc) && !doc.checkpoint?.closeCheckpoint(draftSource(doc)))));
+  const closeWasBlocked = ref(false);
+  const closeBlocked = computed(() => closeWasBlocked.value && hasCloseBlockers.value);
+  watch(hasCloseBlockers, blocked => {
+    if (!blocked) closeWasBlocked.value = false;
+  });
+
   function protectClose() {
-    const blocked = [...documents.values()].some(doc => busy(doc)
-      || (needsCheckpoint(doc) && !doc.checkpoint?.closeCheckpoint(draftSource(doc))));
-    if (blocked) closeBlocked.value = true;
+    const blocked = hasCloseBlockers.value;
+    if (blocked) closeWasBlocked.value = true;
     return blocked;
   }
 
@@ -216,16 +226,42 @@ export function useNotebookDocuments(
     if (doc.draft?.result === "comparison") return "";
     if (!doc.draft && doc.note?.recovery?.status === "unavailable") return "Local draft recovery is unavailable.";
     const state = doc.checkpoint?.state;
-    if (state?.pending) return "";
+    if (state?.pending) return "Saving local recovery copy…";
     if (doc.checkpoint?.closeCheckpoint(draftSource(doc))) return "Local recovery copy is up to date.";
+    if (state?.failure === "busy" && state.writeRevision !== undefined) {
+      return "Local recovery storage is busy. Your latest edits are still open.";
+    }
     if (state && (state.failure || (doc.note?.recovery && state.writeRevision === undefined))) {
-      return "The latest draft could not be confirmed in local recovery storage.";
+      return "Could not confirm the local recovery copy. Keep the editor open or copy your edits.";
     }
     if (doc.draft && !doc.composing && draftSource(doc) === null) {
       return "An incomplete Unicode character prevents a local recovery copy.";
     }
     return "";
   }
+
+  function checkpointRetry(doc: EditorDocument | undefined, beside: boolean) {
+    const current = doc?.draft;
+    const checkpoint = doc?.checkpoint;
+    if (!doc || !current || !checkpoint) return;
+    // A rendered action belongs to this pane and draft, even after navigation.
+    const view = viewGeneration(doc);
+    const pane = beside ? besideDocument : activeDocument;
+    const allowed = (source: string | null) => pane.value === doc && ownsView(doc, current.path, view)
+      && ownsDraft(doc, current) && doc.checkpoint === checkpoint && !current.result
+      && doc.note?.session === current.session && doc.note.path === current.path
+      && doc.note.revision === current.revision && !doc.external && !doc.observed && !doc.discardUnconfirmed
+      && !publicationPaused(doc.note) && !busy(doc) && !closePending.value
+      && checkpoint.canRetry(source, current.revision);
+    if (!allowed(draftSource(doc))) return;
+    return () => {
+      const source = draftSource(doc);
+      if (allowed(source)) checkpoint.checkpoint(source);
+    };
+  }
+
+  const primaryCheckpointRetry = computed(() => checkpointRetry(activeDocument.value, false));
+  const besideCheckpointRetry = computed(() => checkpointRetry(besideDocument.value, true));
 
   function recordCheckpoint(doc: EditorDocument, text = doc.text) {
     if (!doc.draft || doc.draft.result === "comparison" || doc.draft.result === "external"
@@ -374,7 +410,6 @@ export function useNotebookDocuments(
     doc.composing = false;
     doc.selection = undefined;
     doc.status = message;
-    if (!hasDrafts.value) closeBlocked.value = false;
     workspace.focusAfterEdit(doc);
   }
 
@@ -591,6 +626,6 @@ export function useNotebookDocuments(
     activeDocument, besideDocument, note, draft, composing, external, saveStatus, hasDrafts,
     closeBlocked, closePending, closeError, canCancelClose, cancelClose, closeHint, protectClose, requestClose, editorFormat, besideFormat, noteSwitchHint,
     startEdit, primaryBinding, besideBinding, save, draftSource, isDirty, source, dirty,
-    restoreDraft, discardRecovery, retireRecoveryOffers, checkpointStatus, checkExternal,
+    restoreDraft, discardRecovery, retireRecoveryOffers, checkpointStatus, primaryCheckpointRetry, besideCheckpointRetry, checkExternal,
   };
 }
