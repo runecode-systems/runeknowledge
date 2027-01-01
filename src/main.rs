@@ -1,5 +1,7 @@
 #[path = "cli/read_json.rs"]
 mod read_json;
+#[path = "cli/retrieval_json.rs"]
+mod retrieval_json;
 
 use runeknowledge::{
     Error, ListDiagnostic, Resolution, SearchResults, backlinks, experimental_resolve,
@@ -60,6 +62,9 @@ fn run() -> Result<ExitCode, Error> {
         [command, root, id] if command == "backlinks" => {
             return backlinks_command(Path::new(root), id);
         }
+        [command, root, id, flag] if command == "backlinks" && flag == "--json" => {
+            return Ok(retrieval_json::backlinks(Path::new(root), id));
+        }
         [command, root] if command == "experimental-stable-link" => {
             match experimental_stable_link(Path::new(root)) {
                 Ok(preview) => {
@@ -75,11 +80,23 @@ fn run() -> Result<ExitCode, Error> {
         [command, root, phrase] if command == "search" => {
             return search_command(Path::new(root), phrase);
         }
+        [command, root, phrase, flag] if command == "search" && flag == "--json" => {
+            return Ok(retrieval_json::literal(Path::new(root), phrase));
+        }
         [command, action, root, target] if command == "index" => {
             return index_command(action, Path::new(root), Path::new(target));
         }
         [command, action, root, target, phrase] if command == "index" && action == "search" => {
             return index_search_command(Path::new(root), Path::new(target), phrase);
+        }
+        [command, action, root, target, phrase, flag]
+            if command == "index" && action == "search" && flag == "--json" =>
+        {
+            return Ok(retrieval_json::indexed(
+                Path::new(root),
+                Path::new(target),
+                phrase,
+            ));
         }
         [command, root, name] if command == "read" => {
             let bytes = read(Path::new(root), name)?;

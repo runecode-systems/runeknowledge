@@ -12,6 +12,8 @@ mod index_isolation;
 mod portable_notebook;
 #[path = "cli/read_json.rs"]
 mod read_json;
+#[path = "cli/retrieval_json.rs"]
+mod retrieval_json;
 #[path = "cli/search.rs"]
 mod search;
 #[path = "cli/stable_link.rs"]
