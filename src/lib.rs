@@ -22,7 +22,10 @@ mod resolve;
 mod search;
 #[doc(hidden)]
 pub use backlinks::experimental::experimental_stable_link;
-pub use backlinks::{Backlink, BacklinkResults, backlinks, backlinks_listed};
+pub use backlinks::{
+    Backlink, BacklinkResults, ListedBacklinks, backlinks, backlinks_listed,
+    backlinks_listed_with_sources,
+};
 #[doc(hidden)]
 pub use resolve::collection::experimental_resolve;
 pub use resolve::{Resolution, resolve};
