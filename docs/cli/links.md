@@ -88,6 +88,9 @@ subset. The command reports at most 50 backlink lines.
 | 4 | Empty | Root identity changed during inspection. |
 | 5 | Empty where possible | Fatal filesystem or output error. |
 
+Use `rkn backlinks ROOT NOTE_ID --json` for the
+[structured retrieval response](search.md#structured-retrieval).
+
 ## Preview a stable link repair
 
 Run `rkn experimental-stable-link ROOT` with the

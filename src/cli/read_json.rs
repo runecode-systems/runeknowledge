@@ -11,10 +11,16 @@ pub(super) fn command(root: &Path, name: &OsStr) -> ExitCode {
         .to_str()
         .ok_or(Error::Invalid("expected a valid UTF-8 relative path"))
         .and_then(|path| read(root, name).map(|bytes| (path, bytes)));
+    write_stdout(|stdout| write_response(stdout, result))
+}
+
+pub(super) fn write_stdout(
+    response: impl FnOnce(&mut io::BufWriter<File>) -> io::Result<u8>,
+) -> ExitCode {
     // Use the descriptor directly so a closed stdout is an output error.
     let output = io::stdout().as_fd().try_clone_to_owned().and_then(|fd| {
         let mut stdout = io::BufWriter::new(File::from(fd));
-        let status = write_response(&mut stdout, result)?;
+        let status = response(&mut stdout)?;
         stdout.flush()?;
         Ok(status)
     });
@@ -39,20 +45,7 @@ fn write_response(out: &mut impl Write, result: Result<(&str, Vec<u8>), Error>) 
             Ok(0)
         }
         Err(error) => {
-            let (code, status) = match error {
-                Error::Invalid(_) => ("invalid_input", 2),
-                Error::Busy => ("unavailable", 3),
-                Error::Stale => ("stale", 4),
-                Error::Io(ref cause)
-                    if matches!(
-                        cause.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    ("unavailable", 5)
-                }
-                _ => ("io_error", 5),
-            };
+            let (code, status) = filesystem_error(error);
             writeln!(
                 out,
                 r#"{{"schema":1,"ok":false,"error":{{"code":"{code}"}}}}"#
@@ -62,7 +55,24 @@ fn write_response(out: &mut impl Write, result: Result<(&str, Vec<u8>), Error>) 
     }
 }
 
-fn write_string(out: &mut impl Write, value: &str) -> io::Result<()> {
+pub(super) fn filesystem_error(error: Error) -> (&'static str, u8) {
+    match error {
+        Error::Invalid(_) => ("invalid_input", 2),
+        Error::Busy => ("unavailable", 3),
+        Error::Stale => ("stale", 4),
+        Error::Io(cause)
+            if matches!(
+                cause.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            ("unavailable", 5)
+        }
+        _ => ("io_error", 5),
+    }
+}
+
+pub(super) fn write_string(out: &mut impl Write, value: &str) -> io::Result<()> {
     out.write_all(b"\"")?;
     let mut start = 0;
     // Only ASCII bytes need escaping, so each split preserves UTF-8.

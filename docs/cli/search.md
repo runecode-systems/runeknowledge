@@ -109,6 +109,35 @@ generation change exits 4, and filesystem or output errors exit 5. Search
 validates the existing cache before returning results. It never rebuilds the
 cache or falls back to Markdown.
 
+## Structured retrieval
+
+Append `--json` to `rkn search ROOT PHRASE`,
+`rkn index search ROOT INDEX_FILE PHRASE`, or `rkn backlinks ROOT NOTE_ID`.
+Each invocation with this syntax writes one newline-terminated JSON object to
+stdout. Its integer `schema` is `1` and its `mode` is `literal`, `indexed`,
+or `backlinks`, respectively. Indexed JSON queries use the same snapshot and
+token matching as plain indexed queries and never fall back to live search.
+
+A result has `ok: true`, Boolean `partial` and `truncated` fields, and a
+`hits` array. Each hit has a Notebook-relative `path` and a one-based `line`.
+Search hits also have an `excerpt` that can contain the query text. Multiple
+hits can share a path. JSON uses the same ordering, 50-hit cap, and excerpt
+limits as plain output. `partial` marks incomplete inspection
+when literal search can still return results. `truncated` marks that the hit
+cap omitted matches. Either flag yields exit 1. A complete result has both
+flags set to false and exits 0, including when `hits` is empty.
+
+A failure has `ok: false` and an `error` object containing only a fixed
+`code`. Exit 1 covers `missing_id`, `duplicate_id`, `incomplete`, and
+`unusable_index`. Exit 2 covers `invalid_input` and `index_unavailable`
+on platforms without index support. Other codes are `unavailable` (3 for
+busy or 5 for missing or inaccessible filesystem entries), `stale` (4),
+and `io_error` (5). Failure responses omit diagnostic details, duplicate
+candidate paths, and query arguments. Stderr is empty for these responses.
+If writing the response fails, stdout may be incomplete and the CLI emits a
+fixed stderr message and exits 5. Other argument shapes follow the usual CLI
+usage handling.
+
 ## Small timing comparison
 
 On a macOS arm64 Mac mini using the offline debug build, two synthetic
